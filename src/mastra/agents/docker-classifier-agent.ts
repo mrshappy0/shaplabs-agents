@@ -15,12 +15,12 @@ import { Agent } from '@mastra/core/agent';
  * - Fast (one generate call, no multi-step tool loops)
  * - Predictable (no autonomy over what data to fetch)
  * - Testable (deterministic input → structured output)
- * - Cheap (can use a smaller model like gpt-4o-mini)
+ * - Cheap (can use a smaller model like gpt-5-mini)
  */
 export const dockerClassifierAgent = new Agent({
   id: 'dockerClassifierAgent',
   name: 'Docker Update Classifier',
-  model: 'openai/gpt-4o-mini',
+  model: 'openai/gpt-5-mini',
   instructions: `
 You are a Docker container update classifier for a homelab Unraid server.
 

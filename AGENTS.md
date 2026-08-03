@@ -12,7 +12,7 @@ See [Mastra Skills section](#mastra-skills) for loading instructions.
 
 This is a **Mastra** homelab automation project written in TypeScript. It manages Docker container updates on an Unraid server and communicates through a dedicated Discord channel.
 
-**Stack:** Mastra · Inngest (cron) · LibSQL/SQLite (storage) · Discord Bot API + Gateway · Tailscale Funnel · OpenAI (gpt-4o / gpt-4o-mini)
+**Stack:** Mastra · Inngest (cron) · LibSQL/SQLite (storage) · Discord Bot API + Gateway · Tailscale Funnel · OpenAI (gpt-5.2 / gpt-5-mini)
 
 See [docs/architecture.md](docs/architecture.md) for how the pieces connect.
 See [docs/setup.md](docs/setup.md) for environment variables and service configuration.
@@ -89,8 +89,6 @@ Folders organize your agent's resources, like agents, tools, and workflows.
 | `src/mastra/agents` | Define and configure your agents — their behavior, goals, and tools. |
 | `src/mastra/workflows` | Define multi-step workflows that orchestrate agents and tools together. |
 | `src/mastra/tools` | Create reusable tools that your agents can call. |
-| `src/mastra/mcp` | (Optional) Implement custom MCP servers to share your tools with external agents. |
-| `src/mastra/scorers` | (Optional) Define scorers for evaluating agent performance over time. |
 | `src/mastra/public` | (Optional) Contents are copied into the `.build/output` directory during the build process, making them available for serving at runtime. |
 
 ### Top-level files
@@ -109,14 +107,14 @@ Top-level files define how your Mastra project is configured, built, and connect
 | Path | Description |
 |---|---|
 | `src/mastra/index.ts` | Mastra instance, server config, auth, custom routes, Discord gateway startup |
-| `src/mastra/discord-gateway.ts` | Discord WebSocket Gateway — listens for messages, routes to agent |
+| `src/server/discord-gateway.ts` | Discord WebSocket Gateway — listens for messages, routes to agent |
 | `src/mastra/storage.ts` | LibSQL (SQLite) storage adapter |
 | `src/mastra/agents/` | `docker-manager-agent` (orchestrator, has Memory), `docker-classifier-agent` (LLM-only, no tools) |
-| `src/mastra/workflows/` | `docker-update-workflow` (check), `docker-apply-updates-workflow` (apply), `docker-cron-workflow` (Inngest cron) |
-| `src/mastra/tools/` | Docker/Unraid/GitHub tools, Discord embed builders, Discord REST helpers, pending approval state |
-| `src/mastra/server/discord-route.ts` | Hono route: verifies Discord Ed25519 signatures, handles slash commands and button clicks |
+| `src/mastra/workflows/` | `docker-update-cycle-workflow` (check), `docker-apply-updates-workflow` (apply), `docker-cron-workflow` (Inngest cron) |
+| `src/mastra/tools/` | Docker/Unraid/GitHub tool definitions |
+| `src/utils/` | Discord embed builders, Discord REST helpers, pending approval state |
+| `src/server/discord-route.ts` | Hono route: verifies Discord Ed25519 signatures, handles slash commands and button clicks |
 | `src/mastra/inngest/index.ts` | Inngest client |
-| `src/mastra/mcp/` | Optional Home Assistant MCP client |
 | `src/scripts/register-discord-commands.ts` | One-shot Discord slash command registration |
 | `docs/setup.md` | Full setup guide |
 | `docs/architecture.md` | System architecture and request flows |
