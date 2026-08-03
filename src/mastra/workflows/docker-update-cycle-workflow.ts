@@ -18,6 +18,7 @@
  */
 
 import { createWorkflow, createStep } from '@mastra/core/workflows';
+import { noopObserve } from '@mastra/core/tools';
 import { z } from 'zod';
 import {
   listDockerContainers,
@@ -31,6 +32,12 @@ import {
   type ResolveVersionOutput,
 } from '../tools/docker-tools';
 import { notifyUpdateReport } from '../../utils/discord-tools';
+
+// Minimal execution context for calling a tool's `execute` directly from a
+// workflow step. These tools read env vars + their input, not the context;
+// `observe` is the one required field, and `noopObserve` is Mastra's built-in
+// no-op for when there's no active tracing context.
+const toolCtx = { observe: noopObserve };
 
 // ── Output schema ─────────────────────────────────────────────────────────────
 // Defined here rather than in an agent file — the workflow owns this type now.
@@ -183,7 +190,7 @@ const listContainersStep = createStep({
     type Output = { containers: z.infer<typeof containerSchema>[]; totalCount: number; error?: string };
     const result = (await listDockerContainers.execute!(
       { stateFilter: inputData.stateFilter ?? null },
-      {},
+      toolCtx,
     )) as Output;
     return result;
   },
@@ -224,7 +231,7 @@ const checkRegistryStep = createStep({
             localImageId: c.imageId,
           })),
         },
-        {},
+        toolCtx,
       )) as CheckRegistryUpdatesOutput;
       allResults.push(...result.results);
     }
@@ -370,7 +377,7 @@ const resolveRunningVersionsStep = createStep({
         try {
           const result = (await resolveVersionFromDigest.execute!(
             { image: container.image, localDigest: container.imageId },
-            {},
+            toolCtx,
           )) as ResolveVersionOutput;
 
           if (result.resolvedVersion) {
@@ -449,7 +456,7 @@ const fetchChangelogsStep = createStep({
             const [owner, repo] = repoKey.split('/');
             const ghResult = (await checkGithubReleases.execute!(
               { owner, repo, count: 5 },
-              {},
+              toolCtx,
             )) as GitHubOutput;
             if (ghResult.error) {
               repoChangelogs.set(repoKey, { latestVersion: '', changelog: '', error: ghResult.error });
@@ -523,7 +530,7 @@ const fetchChangelogsStep = createStep({
           // Skip archived repos (renamed/abandoned — their releases are stale).
           const searchResult = (await searchGithubRepos.execute!(
             { query: appName, maxResults: 5 },
-            {},
+            toolCtx,
           )) as SearchOutput;
 
           const best = searchResult.results.find(
@@ -631,7 +638,7 @@ const fetchChangelogsStep = createStep({
             currentVersion: containers[0]?.runningVersion ?? null,
             currentPins: pins,
           },
-          {},
+          toolCtx,
         )) as ComposeOutput;
         composeResults.set(key, result);
       } catch (err) {
@@ -805,7 +812,7 @@ IMPORTANT: The output upToDate array MUST contain every name listed above — do
         schema: dockerReportSchema,
         // Use a secondary model for structured output to avoid conflicts
         // with tool-calling constraints (same pattern as the agent-first workflow).
-        model: 'openai/gpt-4o-mini',
+        model: 'openai/gpt-5-mini',
       },
     });
 

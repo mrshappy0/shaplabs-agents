@@ -4,10 +4,15 @@
  * Connects to the Discord WebSocket Gateway so the bot can receive messages
  * in the configured channel and respond via the dockerManagerAgent.
  *
- * All three triggers (gateway chat, /docker-check slash command, cron schedule)
- * use the same resourceId + threadId so the agent's rolling memory window is
- * shared. A cron check at noon is still in context when you type "update Radarr"
- * in the evening (as long as it's within the last 10 messages).
+ * All triggers (gateway chat, /docker-check, cron) route into the same Docker
+ * update flow; the gateway chat path uses the shared memory thread so the
+ * conversational agent keeps context across messages.
+ *
+ * Reliability: this implements the parts of the Gateway protocol that keep a
+ * long-lived connection healthy — heartbeat-ACK tracking (to detect zombie
+ * connections), session RESUME on reconnect (op 6, so we don't miss the events
+ * buffered while we were away), and handling of the server-initiated opcodes
+ * op 1 (heartbeat request), op 7 (reconnect) and op 9 (invalid session).
  *
  * Required env vars:
  *   DISCORD_BOT_TOKEN   — Bot token from Discord Developer Portal
@@ -26,6 +31,8 @@ import type { Mastra } from '@mastra/core/mastra';
 import { postMessage, chunkMessage } from '../utils/discord-bot';
 
 const INTENTS = 1 | 512 | 32768;
+
+const DEFAULT_GATEWAY_URL = 'wss://gateway.discord.gg/?v=10&encoding=json';
 
 // ── Shared thread coordinates ─────────────────────────────────────────────────
 // Export so discord-route.ts and docker-cron-workflow.ts can import the same values.
@@ -73,18 +80,49 @@ export function startDiscordGateway(mastra: Mastra): void {
     return;
   }
 
-  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  // Fatal close codes — retrying is pointless and could mask a misconfiguration
+  // (bad token, invalid intents, etc.).
+  const NON_RESUMABLE_CLOSE_CODES = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
+  // Close codes that invalidate the session: reconnect, but start fresh (no RESUME).
+  const SESSION_INVALIDATING_CODES = new Set([4007, 4009]);
+
+  // ── Session state — persists across reconnects so we can RESUME ──
+  let sessionId: string | null = null;
+  let resumeGatewayUrl: string | null = null;
   let lastSeq: number | null = null;
 
-  // Discord close codes that signal a permanent error — retrying is pointless
-  // and could mask a misconfiguration (bad token, invalid intents, etc.).
-  const NON_RESUMABLE_CLOSE_CODES = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
-
   function connect(): void {
-    const ws = new WebSocket('wss://gateway.discord.gg/?v=10&encoding=json');
+    // Resume when we have a live session; otherwise a fresh IDENTIFY to the main URL.
+    const canResume = sessionId !== null && lastSeq !== null;
+    const url = canResume && resumeGatewayUrl ? resumeGatewayUrl : DEFAULT_GATEWAY_URL;
+    const ws = new WebSocket(url);
+
+    // Per-connection state.
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let firstBeatTimeout: ReturnType<typeof setTimeout> | null = null;
+    let heartbeatAcked = true;
+    let reconnectScheduled = false;
+
+    const clearTimers = (): void => {
+      if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+      if (firstBeatTimeout) { clearTimeout(firstBeatTimeout); firstBeatTimeout = null; }
+    };
+
+    const sendHeartbeat = (): void => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (!heartbeatAcked) {
+        // We never got an ACK for the previous heartbeat — the connection is a
+        // zombie. Close it (4000 is resumable) so we reconnect and RESUME.
+        console.warn('[discord-gateway] heartbeat not ACKed — terminating zombie connection');
+        try { ws.close(4000, 'heartbeat ACK timeout'); } catch { /* already closing */ }
+        return;
+      }
+      heartbeatAcked = false;
+      ws.send(JSON.stringify({ op: 1, d: lastSeq }));
+    };
 
     ws.addEventListener('open', () => {
-      console.log('[discord-gateway] WebSocket opened');
+      console.log(`[discord-gateway] WebSocket opened (${canResume ? 'resuming session' : 'new session'})`);
     });
 
     ws.addEventListener('message', async (event) => {
@@ -111,60 +149,115 @@ export function startDiscordGateway(mastra: Mastra): void {
       const { op, d, t, s } = payload;
       if (s != null) lastSeq = s;
 
-      // op 10 — HELLO: start heartbeating and identify
-      if (op === 10) {
-        const { heartbeat_interval } = d as { heartbeat_interval: number };
+      switch (op) {
+        // op 10 — HELLO: begin heartbeating (first beat jittered per spec), then
+        // RESUME an existing session or IDENTIFY a new one.
+        case 10: {
+          const { heartbeat_interval } = d as { heartbeat_interval: number };
+          heartbeatAcked = true;
 
-        // Send one heartbeat immediately then on interval
-        ws.send(JSON.stringify({ op: 1, d: lastSeq }));
-        heartbeatTimer = setInterval(() => {
-          ws.send(JSON.stringify({ op: 1, d: lastSeq }));
-        }, heartbeat_interval);
+          // Discord requires the first heartbeat be delayed by interval * jitter
+          // so that many clients don't all beat at the same instant.
+          firstBeatTimeout = setTimeout(() => {
+            firstBeatTimeout = null;
+            if (ws.readyState !== WebSocket.OPEN) return;
+            sendHeartbeat();
+            heartbeatTimer = setInterval(sendHeartbeat, heartbeat_interval);
+          }, heartbeat_interval * Math.random());
 
-        // IDENTIFY
-        ws.send(
-          JSON.stringify({
-            op: 2,
-            d: {
-              token,
-              intents: INTENTS,
-              properties: {
-                os: 'linux',
-                browser: 'mastra-discord-gateway',
-                device: 'mastra-discord-gateway',
+          if (canResume && sessionId && lastSeq !== null) {
+            ws.send(JSON.stringify({
+              op: 6, // RESUME
+              d: { token, session_id: sessionId, seq: lastSeq },
+            }));
+          } else {
+            ws.send(JSON.stringify({
+              op: 2, // IDENTIFY
+              d: {
+                token,
+                intents: INTENTS,
+                properties: {
+                  os: 'linux',
+                  browser: 'mastra-discord-gateway',
+                  device: 'mastra-discord-gateway',
+                },
               },
-            },
-          }),
-        );
-        return;
-      }
-
-      // op 0 — Dispatch events
-      if (op === 0) {
-        if (t === 'READY') {
-          const { user } = d as { user: { username: string; discriminator: string } };
-          console.log(`[discord-gateway] Connected as ${user.username}#${user.discriminator}`);
+            }));
+          }
           return;
         }
 
-        if (t === 'MESSAGE_CREATE') {
-          const msg = d as {
-            channel_id: string;
-            author: { id: string; bot?: boolean };
-            content?: string;
-          };
+        // op 11 — HEARTBEAT ACK: the connection is alive.
+        case 11:
+          heartbeatAcked = true;
+          return;
 
-          // Only handle our configured channel, ignore bots and empty messages
-          if (msg.channel_id !== channelId) return;
-          if (msg.author.bot) return;
-          const text = msg.content?.trim();
-          if (!text) return;
+        // op 1 — server asks us to heartbeat immediately.
+        case 1:
+          sendHeartbeat();
+          return;
 
-          setImmediate(() => {
-            handleUserMessage(mastra, channelId, text).catch((err) =>
-              console.error('[discord-gateway] handleUserMessage error:', err),
-            );
-          });
+        // op 7 — server asks us to reconnect (and RESUME).
+        case 7:
+          console.warn('[discord-gateway] op 7 RECONNECT requested — reconnecting');
+          try { ws.close(4000, 'server requested reconnect'); } catch { /* already closing */ }
+          return;
+
+        // op 9 — INVALID SESSION. d === true means it's still resumable.
+        case 9: {
+          const resumable = d === true;
+          console.warn(`[discord-gateway] op 9 INVALID_SESSION (resumable=${resumable})`);
+          if (!resumable) {
+            sessionId = null;
+            resumeGatewayUrl = null;
+            lastSeq = null;
+          }
+          // Spec: wait 1–5s before reconnecting. Close and let the reconnect fire.
+          setTimeout(() => {
+            try { ws.close(4000, 'invalid session'); } catch { /* already closing */ }
+          }, 1000 + Math.random() * 4000);
+          return;
+        }
+
+        // op 0 — dispatch events.
+        case 0: {
+          if (t === 'READY') {
+            const ready = d as {
+              user: { username: string; discriminator: string };
+              session_id: string;
+              resume_gateway_url: string;
+            };
+            sessionId = ready.session_id;
+            resumeGatewayUrl = ready.resume_gateway_url;
+            console.log(`[discord-gateway] Connected as ${ready.user.username}#${ready.user.discriminator}`);
+            return;
+          }
+
+          if (t === 'RESUMED') {
+            console.log('[discord-gateway] session resumed — replayed missed events');
+            return;
+          }
+
+          if (t === 'MESSAGE_CREATE') {
+            const msg = d as {
+              channel_id: string;
+              author: { id: string; bot?: boolean };
+              content?: string;
+            };
+
+            // Only handle our configured channel, ignore bots and empty messages
+            if (msg.channel_id !== channelId) return;
+            if (msg.author.bot) return;
+            const text = msg.content?.trim();
+            if (!text) return;
+
+            setImmediate(() => {
+              handleUserMessage(mastra, channelId, text).catch((err) =>
+                console.error('[discord-gateway] handleUserMessage error:', err),
+              );
+            });
+          }
+          return;
         }
       }
     });
@@ -172,23 +265,33 @@ export function startDiscordGateway(mastra: Mastra): void {
     ws.addEventListener('close', (event) => {
       const code = (event as CloseEvent).code;
       const reason = (event as CloseEvent).reason;
+      clearTimers();
       console.log(`[discord-gateway] WebSocket closed: code=${code} reason=${reason}`);
-      if (heartbeatTimer) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
-      }
+
       if (NON_RESUMABLE_CLOSE_CODES.has(code)) {
         console.error(
-          `[discord-gateway] WebSocket closed with non-resumable code ${code} — NOT reconnecting. ` +
+          `[discord-gateway] WebSocket closed with fatal code ${code} — NOT reconnecting. ` +
           'Check DISCORD_BOT_TOKEN and Gateway Intent settings in the Discord Developer Portal.',
         );
         return;
       }
-      console.warn(`[discord-gateway] WebSocket closed (code ${code}) — reconnecting in 5s`);
-      setTimeout(connect, 5000);
+
+      if (SESSION_INVALIDATING_CODES.has(code)) {
+        // Session can no longer be resumed (invalid seq / session timeout) — start fresh.
+        sessionId = null;
+        resumeGatewayUrl = null;
+        lastSeq = null;
+      }
+
+      if (reconnectScheduled) return;
+      reconnectScheduled = true;
+      const delay = 1000 + Math.random() * 4000; // small backoff + jitter
+      console.warn(`[discord-gateway] reconnecting in ${Math.round(delay)}ms`);
+      setTimeout(connect, delay);
     });
 
     ws.addEventListener('error', (err) => {
+      // A 'close' event follows and handles reconnection — just log here.
       console.error('[discord-gateway] WebSocket error:', err);
     });
   }

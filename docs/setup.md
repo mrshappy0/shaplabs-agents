@@ -23,7 +23,7 @@ Fill in `.env`. Every variable is described below.
 
 | Variable | Description |
 |---|---|
-| `OPENAI_API_KEY` | API key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys). The classifier agent uses `gpt-4o-mini`; the manager agent uses `gpt-4o`. |
+| `OPENAI_API_KEY` | API key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys). The classifier agent uses `gpt-5-mini`; the manager agent uses `gpt-5.2`. |
 
 ### Unraid API
 
@@ -59,14 +59,6 @@ Fill in `.env`. Every variable is described below.
 | Variable | Description |
 |---|---|
 | `MASTRA_JWT_SECRET` | A 256-bit hex secret used to sign and verify JWT tokens. Generate one with `openssl rand -hex 32`. Guards all `/api/*` routes — the Discord and Inngest routes are public. See [Studio access](#studio-access) for how to generate a bearer token. |
-
-### Home Assistant MCP (optional)
-
-| Variable | Description |
-|---|---|
-| `MCP_PROXY_PATH` | Path to the `mcp-proxy` binary if you're using the Home Assistant MCP integration. |
-| `HOME_ASSISTANT_MCP_URL` | Your Home Assistant MCP server URL. |
-| `HOME_ASSISTANT_ACCESS_TOKEN` | Long-lived Home Assistant access token. |
 
 ---
 
@@ -179,7 +171,7 @@ The Inngest dev server UI opens at [http://localhost:8288](http://localhost:8288
 The cron is configured in `src/mastra/workflows/docker-cron-workflow.ts`:
 
 ```
-cron: '0 19 * * *'   →   Daily at 19:00 UTC (12:00 PM MST)
+cron: '0 18 * * *'   →   Daily at 18:00 UTC (12:00 PM MDT / 11:00 AM MST)
 ```
 
 Change the cron expression there to adjust the schedule.
@@ -204,7 +196,7 @@ tailscale funnel 4111
 Once all three are up:
 - `/docker-check` in Discord triggers a manual check
 - Typing any message in the channel goes to the agent
-- The daily cron fires automatically at 19:00 UTC
+- The daily cron fires automatically at 18:00 UTC
 
 ---
 

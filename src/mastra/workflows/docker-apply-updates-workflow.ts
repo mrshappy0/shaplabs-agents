@@ -33,9 +33,14 @@
  */
 
 import { createWorkflow, createStep } from '@mastra/core/workflows';
+import { noopObserve } from '@mastra/core/tools';
 import { z } from 'zod';
 import { listDockerContainers, checkRegistryUpdates, updateDockerContainer, type ListDockerContainersOutput, type CheckRegistryUpdatesOutput } from '../tools/docker-tools';
 import { notifyApplyReport } from '../../utils/discord-tools';
+
+// Minimal execution context for calling a tool's `execute` directly from a
+// workflow step — see the note in docker-update-cycle-workflow.ts.
+const toolCtx = { observe: noopObserve };
 
 // ── Shared input item schema ──────────────────────────────────────────────────
 //
@@ -129,7 +134,7 @@ const preflightCheckStep = createStep({
     // Fetch the live container list so we have current imageId values
     const liveList = (await listDockerContainers.execute!(
       { stateFilter: null },
-      {},
+      toolCtx,
     )) as ListDockerContainersOutput;
 
     if (liveList.error) {
@@ -189,7 +194,7 @@ const preflightCheckStep = createStep({
             localImageId: live.imageId,
           })),
         },
-        {},
+        toolCtx,
       )) as CheckRegistryUpdatesOutput;
       allRegistryResults.push(...result.results);
     }
@@ -286,7 +291,7 @@ const applyUpdatesStep = createStep({
           tag: container.tag,
           dryRun,
         },
-        {},
+        toolCtx,
       )) as UpdateOutput;
 
       if (result.success) {
@@ -391,7 +396,7 @@ const verifyUpdatesStep = createStep({
 
         const freshList = (await listDockerContainers.execute!(
           { stateFilter: null },
-          {},
+          toolCtx,
         )) as ListDockerContainersOutput;
 
         const freshMap = new Map(
@@ -417,7 +422,7 @@ const verifyUpdatesStep = createStep({
               localImageId: t.imageId,
             })),
           },
-          {},
+          toolCtx,
         )) as CheckRegistryUpdatesOutput;
 
         const resultMap = new Map(registryResult.results.map((r) => [`${r.image}:${r.tag}`, r]));
