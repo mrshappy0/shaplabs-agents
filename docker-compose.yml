@@ -40,7 +40,10 @@ services:
     image: o0atomos0o/mastra-app:latest
     ports:
       - "4111:4111"
-    env_file: .env
+    # Secrets live off the flash drive (FAT32 = no file permissions, and the
+    # `flash` SMB share can expose it). On Tower this file is root:root 0600.
+    # For local runs: MASTRA_ENV_FILE=.env docker compose up
+    env_file: ${MASTRA_ENV_FILE:-/mnt/user/appdata/mastra-app/secrets.env}
     environment:
       DATABASE_URL: "file:/data/mastra.db"
       DISCORD_PENDING_PATH: "/data/discord-pending.json"

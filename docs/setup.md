@@ -309,11 +309,15 @@ mkdir -p /mnt/user/appdata/mastra
   - Clear any pre-populated content in the editor before pasting
 - Save the stack
 
-**4. Add your `.env` file** to the Compose Manager project directory:
+**4. Add your secrets file** in appdata, readable by root only:
 
+```bash
+mkdir -p /mnt/user/appdata/mastra-app
+install -m 600 -o root -g root /dev/null /mnt/user/appdata/mastra-app/secrets.env
+# then fill it in (same variables as .env.example)
 ```
-/boot/config/plugins/compose.manager/projects/mastra-app/.env
-```
+
+Don't keep secrets in the Compose Manager project directory on the flash drive (`/boot/config/...`). The flash drive is FAT32, so file permissions don't apply, and the `flash` SMB share can expose it on the network. `docker-compose.yml` reads `/mnt/user/appdata/mastra-app/secrets.env` by default. For a local run, point it at your repo `.env` with `MASTRA_ENV_FILE=.env docker compose up`.
 
 (`DATABASE_URL`, `DISCORD_PENDING_PATH`, and `INNGEST_BASE_URL` are set automatically by `docker-compose.yml` — don't include them in `.env`.)
 
