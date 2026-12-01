@@ -238,7 +238,7 @@ export function createDiscordRouteHandler(mastra: Mastra): AnyHandler {
     }
 
     // c is a Hono Context — get the raw Fetch API Request from it
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+     
     const req: Request = c.req.raw as Request;
 
     // ── Signature verification ──────────────────────────────────────────────
@@ -261,7 +261,7 @@ export function createDiscordRouteHandler(mastra: Mastra): AnyHandler {
       return new Response('Bad JSON', { status: 400 });
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+     
     const { type, data, token } = interaction;
 
     // ── PING ────────────────────────────────────────────────────────────────
@@ -270,7 +270,7 @@ export function createDiscordRouteHandler(mastra: Mastra): AnyHandler {
     }
 
     // ── /clear ──────────────────────────────────────────────────────────────
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+     
     const channelId: string = (interaction.channel_id as string) ?? process.env.DISCORD_CHANNEL_ID ?? '';
 
     if (type === InteractionType.APPLICATION_COMMAND && data?.name === 'clear') {

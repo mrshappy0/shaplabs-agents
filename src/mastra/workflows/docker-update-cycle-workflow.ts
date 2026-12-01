@@ -650,9 +650,6 @@ const fetchChangelogsStep = createStep({
     const digestPinnedWithCompose = digestPinned.map((container) => {
       for (const [key, { containers }] of composeGroups) {
         if (containers.some((c) => c.name === container.name)) {
-          const project = COMPOSE_MANAGED_PROJECTS[
-            key.split('/')[1] // approximation — find by repo name
-          ] ?? composeGroups.get(key)?.project;
           const result = composeResults.get(key);
           return {
             ...container,

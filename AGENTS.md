@@ -59,6 +59,18 @@ Or use the GitHub Copilot prompt for prod: Command Palette → `Chat: Run Prompt
 
 Re-run whenever you add or change a slash command in `src/scripts/register-discord-commands.ts`. `DISCORD_GUILD_ID` is always read from `.env` — it's the same server for both bots.
 
+### Checks (run before opening a PR)
+
+```bash
+pnpm lint        # ESLint (typescript-eslint recommended)
+pnpm typecheck   # tsc --noEmit, includes tests
+pnpm test        # Vitest: test/unit + test/integration
+```
+
+All changes go through a PR to `main`. CI (`.github/workflows/ci.yml`) runs Lint, Typecheck, Unit & integration tests, Mastra build and Docker image build; all five are required to merge. Merging to `main` deploys to prod via `deploy.yml`.
+
+Tests never make real network calls: `test/setup.ts` replaces `fetch` with a stub that throws, and tests opt in to HTTP with `mockFetch()` from `test/helpers/fetch-mock.ts`. Integration tests run real tools, the real Discord route (with real Ed25519 signatures) and real workflows end to end, with only HTTP mocked. LLM calls are not exercised in CI.
+
 ### Build
 
 In order to build a production-ready server, run the `build` script:
