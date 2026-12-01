@@ -16,6 +16,10 @@ jobs:
   build-and-deploy:
     name: Build, Push & Deploy to Unraid
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC token for Tailscale workload identity federation
 
     steps:
       - name: Checkout
@@ -40,12 +44,20 @@ jobs:
           cache-from: type=registry,ref=o0atomos0o/mastra-app:buildcache
           cache-to: type=registry,ref=o0atomos0o/mastra-app:buildcache,mode=max
 
-      # Joins the runner to your Tailnet as an ephemeral node.
+      # Joins the runner to your Tailnet as an ephemeral node tagged tag:ci.
       # The node disappears automatically when the job ends.
+      # Auth uses Tailscale workload identity federation (GitHub OIDC), so
+      # there is no long-lived Tailscale secret to expire or rotate. The
+      # client ID and audience are identifiers, not secrets (repo variables).
       - name: Connect to Tailnet
         uses: tailscale/github-action@v4
+        timeout-minutes: 5
         with:
-          authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:ci
+          timeout: 2m
+          retry: 3
 
       - name: Configure SSH key
         run: |
