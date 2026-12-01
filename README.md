@@ -85,6 +85,18 @@ src/mastra/
     register-discord-commands.ts  # One-shot slash command registration
 ```
 
+## Development workflow
+
+All changes go through a pull request to `main`. Run the same checks CI runs before pushing:
+
+```bash
+pnpm lint
+pnpm typecheck
+pnpm test
+```
+
+CI (`.github/workflows/ci.yml`) runs on every PR. **Lint**, **Typecheck**, **Unit & integration tests**, **Mastra build** and **Docker image build** must all pass before a PR can merge. Merging deploys to prod automatically (`.github/workflows/deploy.yml`).
+
 ## Build & Deploy
 
 A `Makefile` drives the build and release workflow. Run `make help` to see all targets.
@@ -102,15 +114,12 @@ make build   # local build only (faster, for dev/testing)
 
 See the [Register Discord slash commands](#register-discord-slash-commands) section above.
 
-### Planned: GitHub Actions CI/CD
+### GitHub Actions CI/CD
 
-The goal is a `.github/workflows/deploy.yml` that automatically runs on push to `main`:
+- `.github/workflows/ci.yml`: PR checks (see [Development workflow](#development-workflow)).
+- `.github/workflows/deploy.yml`: on push to `main`, builds the amd64 image, pushes it to Docker Hub, joins the tailnet, copies `docker-compose.yml` to Unraid over SSH, then pulls and restarts the `mastra` container.
 
-1. `make push` — build and publish the multi-platform image to Docker Hub
-2. Trigger Unraid to pull the new image (webhook or Compose Manager restart)
-3. `make register-global` — re-register Unraid bot slash commands with prod credentials
-
-Until then, run `make push` locally and restart the Unraid stack manually.
+Slash commands are still registered by hand (`make register-prod-guild`) when they change.
 
 ## Deploying to Unraid
 

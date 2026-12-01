@@ -330,7 +330,7 @@ export const checkGithubReleases = createTool({
 // Registry helpers
 // ---------------------------------------------------------------------------
 
-interface RegistryInfo {
+export interface RegistryInfo {
   registryUrl: string;
   tokenUrl: string;
   repo: string;
@@ -339,7 +339,7 @@ interface RegistryInfo {
 /**
  * Parse a Docker image name into registry URL, auth token URL, and repo path.
  */
-function parseRegistry(image: string): RegistryInfo {
+export function parseRegistry(image: string): RegistryInfo {
   // GHCR
   if (image.startsWith('ghcr.io/')) {
     const repo = image.replace('ghcr.io/', '');
@@ -726,7 +726,7 @@ function githubHeaders(): Record<string, string> {
   return headers;
 }
 
-interface ParsedImagePin {
+export interface ParsedImagePin {
   /** Compose service name (e.g. "redis", "database") */
   service: string;
   /** Full image reference without digest, e.g. "redis:6.2-alpine" */
@@ -742,7 +742,7 @@ interface ParsedImagePin {
  *   redis:
  *     image: docker.io/valkey/valkey:9@sha256:abc123
  */
-function parseComposePins(yaml: string): ParsedImagePin[] {
+export function parseComposePins(yaml: string): ParsedImagePin[] {
   const pins: ParsedImagePin[] = [];
   const lines = yaml.split('\n');
   let currentService: string | null = null;
@@ -757,7 +757,7 @@ function parseComposePins(yaml: string): ParsedImagePin[] {
 
     if (inServices) {
       // A top-level key under services (2-space or no indent, followed by ':')
-      const serviceMatch = line.match(/^  ([a-zA-Z0-9_-]+):\s*$/);
+      const serviceMatch = line.match(/^ {2}([a-zA-Z0-9_-]+):\s*$/);
       if (serviceMatch) {
         currentService = serviceMatch[1];
         continue;
@@ -812,7 +812,7 @@ const BREAKING_KEYWORDS = [
   /\bbackup\s*(your|the)?\s*(database|db|data)\b/i,
 ];
 
-function extractBreakingChanges(body: string, version: string): string[] {
+export function extractBreakingChanges(body: string, version: string): string[] {
   const lines = body.split('\n');
   const matches: string[] = [];
 

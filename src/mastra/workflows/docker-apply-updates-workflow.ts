@@ -367,17 +367,6 @@ const verifyUpdatesStep = createStep({
       }
     } else {
       // Poll until all containers show updated digests or retries are exhausted
-      type RegistryOutput = {
-        results: Array<{
-          image: string;
-          tag: string;
-          updateAvailable: boolean;
-          localDigest: string;
-          remoteDigest?: string;
-          error?: string;
-        }>;
-      };
-
       const pendingVerification = new Map(toVerify.map((c) => [c.containerName, c]));
       const verificationResults = new Map<string, z.infer<typeof verificationSchema>>();
 

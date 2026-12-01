@@ -7,6 +7,13 @@ import {
 } from '@mastra/evals/scorers/utils';
 import { createScorer } from '@mastra/core/evals';
 
+type TranslationAnalysis = {
+  nonEnglish?: boolean;
+  translated?: boolean;
+  confidence?: number;
+  explanation?: string;
+};
+
 export const toolCallAppropriatenessScorer = createToolCallAccuracyScorerCode({
   expectedTool: 'weatherTool',
   strictMode: false,
@@ -68,14 +75,14 @@ export const translationScorer = createScorer({
         `,
   })
   .generateScore(({ results }) => {
-    const r = (results as any)?.analyzeStepResult || {};
+    const r = (results as unknown as { analyzeStepResult?: TranslationAnalysis })?.analyzeStepResult ?? {};
     if (!r.nonEnglish) return 1; // If not applicable, full credit
     if (r.translated)
       return Math.max(0, Math.min(1, 0.7 + 0.3 * (r.confidence ?? 1)));
     return 0; // Non-English but not translated
   })
   .generateReason(({ results, score }) => {
-    const r = (results as any)?.analyzeStepResult || {};
+    const r = (results as unknown as { analyzeStepResult?: TranslationAnalysis })?.analyzeStepResult ?? {};
     return `Translation scoring: nonEnglish=${r.nonEnglish ?? false}, translated=${r.translated ?? false}, confidence=${r.confidence ?? 0}. Score=${score}. ${r.explanation ?? ''}`;
   });
 
