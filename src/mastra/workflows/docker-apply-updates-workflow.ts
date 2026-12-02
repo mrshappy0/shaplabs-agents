@@ -43,6 +43,8 @@ import {
   type UpdateDockerContainerOutput,
 } from '../tools/docker-tools';
 import { notifyApplyReport } from '../../utils/discord-tools';
+import { busyReason } from '../../utils/app-checks';
+import { updateLog } from '../../utils/update-log';
 
 // Minimal execution context for calling a tool's `execute` directly from a
 // workflow step — see the note in docker-update-cycle-workflow.ts.
@@ -128,6 +130,7 @@ const preflightCheckStep = createStep({
   inputSchema: z.object({
     containers: z.array(updateCandidateSchema),
     dryRun: z.boolean().optional(),
+    reportMessageId: z.string().optional(),
   }),
   outputSchema: z.object({
     confirmed: z.array(confirmedContainerSchema),
@@ -135,6 +138,10 @@ const preflightCheckStep = createStep({
     dryRun: z.boolean(),
   }),
   execute: async ({ inputData }) => {
+    updateLog('apply.start', {
+      containers: inputData.containers.map((c) => c.containerName),
+      dryRun: inputData.dryRun ?? false,
+    });
     const { containers, dryRun = false } = inputData;
 
     // Fetch the live container list so we have current imageId values
@@ -436,7 +443,14 @@ const applyUpdatesStep = createStep({
         });
         continue;
       }
+      // Don't restart an app that is in use (e.g. someone watching on Jellyfin).
+      const busy = await busyReason(container.image);
+      if (busy) {
+        locked.push({ containerName: container.containerName, reason: busy });
+        continue;
+      }
       // Another run (cron auto-apply, a button, chat) is already updating it.
+      // No await between this check and applying.add(), or two runs could both pass it.
       if (applying.has(container.containerName)) {
         locked.push({
           containerName: container.containerName,
@@ -445,8 +459,17 @@ const applyUpdatesStep = createStep({
         continue;
       }
       applying.add(container.containerName);
+      const started = Date.now();
+      updateLog('apply.container.start', { container: container.containerName, image: `${container.image}:${container.tag}` });
       try {
-        outcomes.push(await applyOne(container));
+        const outcome = await applyOne(container);
+        outcomes.push(outcome);
+        updateLog('apply.container.done', {
+          container: container.containerName,
+          result: outcome.result,
+          seconds: Math.round((Date.now() - started) / 1000),
+          message: outcome.message,
+        });
       } catch (err) {
         outcomes.push({
           containerName: container.containerName,
@@ -554,8 +577,21 @@ const notifyDiscordStep = createStep({
   description: 'Posts the apply-updates report to Discord via webhook. Pass-through — the report is returned unchanged as the workflow output.',
   inputSchema: applyUpdatesReportSchema,
   outputSchema: applyUpdatesReportSchema,
-  execute: async ({ inputData }) => {
-    await notifyApplyReport(inputData);
+  execute: async ({ inputData, getInitData }) => {
+    const { reportMessageId } = (getInitData() ?? {}) as { reportMessageId?: string };
+    updateLog('apply.done', {
+      dryRun: inputData.dryRun,
+      headline: inputData.summary.headline,
+      updated: inputData.succeeded.map((c) => c.containerName),
+      failed: inputData.failed.map((c) => `${c.containerName}: ${c.error ?? c.message}`),
+      skipped: inputData.skipped.map((c) => `${c.containerName}: ${c.reason}`),
+    });
+    try {
+      await notifyApplyReport(inputData, reportMessageId);
+    } catch (err) {
+      updateLog('apply.discord-failed', { error: err instanceof Error ? err.message : String(err) });
+      throw err;
+    }
     return inputData;
   },
 });
@@ -582,6 +618,10 @@ export const dockerApplyUpdatesWorkflow = createWorkflow({
       .boolean()
       .optional()
       .describe('When true, runs preflight and verification but skips all Unraid mutations. Defaults to false.'),
+    reportMessageId: z
+      .string()
+      .optional()
+      .describe("The check report's Discord message; the results are added to it instead of posted separately."),
   }),
   outputSchema: applyUpdatesReportSchema,
 })

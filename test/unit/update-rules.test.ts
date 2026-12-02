@@ -137,3 +137,29 @@ describe('build numbers and changelogBetween', () => {
     expect(changelogBetween(log, '7.0.3.10918', null, true)).toContain('BREAKING');
   });
 });
+
+describe('app version labels and Jackett notes', () => {
+  it('accepts real versions and rejects tags, hashes and OS releases', async () => {
+    const { looksLikeAppVersion } = await import('../../src/mastra/tools/docker-tools');
+    for (const v of ['4.0.20.3014', 'v1.2', 'release-2.3.0.455', '10.10.7-ls75', '12.4']) expect(looksLikeAppVersion(v)).toBe(true);
+    for (const v of ['latest-amd64', '8d8ce4ad-ls35', 'develop', '24.04', '7']) expect(looksLikeAppVersion(v)).toBe(false);
+  });
+
+  it('reads removed indexers from Jackett release notes', async () => {
+    const { removedJackettIndexers } = await import('../../src/utils/app-checks');
+    const notes =
+      '* a575eecbf0 periodical: removed. resolves #17022\n* 9b6cc9d22a sportshd: new cats\n* 1234567 bytepeer: removed\n';
+    expect(removedJackettIndexers(notes)).toEqual(['periodical', 'bytepeer']);
+  });
+});
+
+describe('rebuild days', () => {
+  it('defaults to Sunday and accepts day lists or "daily"', async () => {
+    const { rebuildDaysFromEnv, describeDays } = await import('../../src/utils/update-rules');
+    expect(rebuildDaysFromEnv(undefined)).toEqual([0]);
+    expect(rebuildDaysFromEnv('Sat, sunday')).toEqual([0, 6]);
+    expect(rebuildDaysFromEnv('daily')).toHaveLength(7);
+    expect(rebuildDaysFromEnv('nonsense')).toEqual([0]);
+    expect(describeDays([0, 6])).toBe('Sundays, Saturdays');
+  });
+});

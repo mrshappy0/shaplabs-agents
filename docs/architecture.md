@@ -63,9 +63,10 @@ Inngest cron (daily 18:00 UTC)
    - **Step 3**: Merges results — splits into: needs update, digest-pinned, up-to-date, errors
    - **Step 4**: Fetches GitHub release notes for containers that have updates
      - The target version is the new image's own `org.opencontainers.image.version` label (read from its config blob, which isn't a counted Docker Hub pull), falling back to GitHub's latest stable release. Only stable release notes between the running and target versions reach the rules and the LLM. A same-version image is reported as a rebuild.
-   - **Step 5**: fixed rules classify each update (pre-release → skip; major or 0.x minor bump, database image, explicit breaking-change notes or `DOCKER_UPDATE_REVIEW_ALWAYS` → reviewFirst; containers without an Unraid template → skip; otherwise safe). `dockerClassifierAgent` only writes changelog summaries and may flag concerns, which escalate safe → reviewFirst. Counts and headline are computed in code.
-6. The workflow auto-applies `safeToUpdate` containers via `dockerApplyUpdatesWorkflow`
-7. Posts results embed to Discord; if `reviewFirst` containers exist, posts approval buttons and saves state to `discord-pending.json`
+   - **Step 5**: fixed rules classify each update (pre-release → skip; major or 0.x minor bump, database image, explicit breaking-change notes or `DOCKER_UPDATE_REVIEW_ALWAYS` → reviewFirst; containers without an Unraid template → skip; rebuild-only updates → skip except on `DOCKER_REBUILD_DAYS`; otherwise safe). App checks use the app's own API where that answers the question better than release notes (Jackett: only removals of indexers you have configured need approval). `dockerClassifierAgent` only writes changelog summaries: its *concerns* (things you must do) escalate safe → reviewFirst, its *notes* are shown as info. Counts and headline are computed in code.
+6. Posts one Discord message: the report, with approval buttons for new `reviewFirst` updates (state saved to `discord-pending.json`)
+7. Auto-applies `safeToUpdate` containers via `dockerApplyUpdatesWorkflow`, which adds its results to that same message. Jellyfin isn't restarted while someone is watching (`JELLYFIN_URL`/`JELLYFIN_API_KEY`); it's retried at the next check.
+8. Every step is written to the update run log (`/data/logs/docker-updates.log`)
 
 ### Flow 3: User clicks an approval button
 

@@ -45,6 +45,9 @@ Fill in `.env`. Every variable is described below.
 | `DOCKERHUB_USERNAME` | Docker Hub username. |
 | `DOCKERHUB_TOKEN` | Access token from [hub.docker.com/settings/security](https://hub.docker.com/settings/security). Prevents `401 Unauthorized` on anonymous pulls for some images. |
 | `DOCKER_UPDATE_REVIEW_ALWAYS` | Optional. Comma-separated container names that always need approval in Discord, even for patch updates (e.g. `immich,homeassistant`). |
+| `JACKETT_URL`, `JACKETT_API_KEY` | Optional. When set, a Jackett update that removes indexers only needs approval if one of them is configured in your Jackett (read through its API). Unset means any removal needs approval. |
+| `JELLYFIN_URL`, `JELLYFIN_API_KEY` | Optional. When set, Jellyfin isn't restarted while someone is watching; it's tried again at the next daily check. |
+| `DOCKER_REBUILD_DAYS` | Optional. Days that rebuild-only updates (same app version, new image) are applied: `sun` (default), `sat,sun`, or `daily`. Updates that change the app version apply every day. |
 
 ### Discord bot
 
@@ -267,9 +270,16 @@ The app writes two local files at the project root:
 | File | Description |
 |---|---|
 | `mastra.db` | SQLite database (LibSQL). Stores agent memory threads, traces, and workflow state. |
-| `discord-pending.json` | Pending approval state for review-first containers. Entries expire after 24 hours. |
+| `discord-pending.json` | Pending approval state for review-first containers. Entries expire after 7 days. |
+| `logs/docker-updates.log` | Update run log (JSON lines): each check's decisions, registry request counts and rate limits, and each container's apply result. Rotates itself at 1 MB and keeps 5 files. Override with `UPDATE_LOG_PATH`. |
 
-Both are safe to delete to reset state. They are gitignored.
+All are safe to delete to reset state. They are gitignored.
+
+In Docker these live in `/data`, i.e. `/mnt/user/appdata/mastra/` on Tower. The same events are printed to `docker logs mastra` as `[docker-update] ...` lines, but those are lost whenever the container is recreated (every deploy), so the file is the one to read for past runs:
+
+```bash
+tail -n 50 /mnt/user/appdata/mastra/logs/docker-updates.log
+```
 
 ---
 

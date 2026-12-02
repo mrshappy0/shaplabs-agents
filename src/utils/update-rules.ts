@@ -239,3 +239,26 @@ export function headline(counts: {
   if (counts.errors) text += ` ${counts.errors} could not be checked.`;
   return text;
 }
+
+const DAY_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const DAY_LABELS = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
+
+/**
+ * Days (0 = Sunday) on which rebuild-only updates (same app version, new image)
+ * are applied. Images like hotio's are rebuilt almost daily; restarting for
+ * that every day is churn. DOCKER_REBUILD_DAYS: "sun" (default), "sat,sun", "daily".
+ */
+export function rebuildDaysFromEnv(value = process.env.DOCKER_REBUILD_DAYS): number[] {
+  const v = (value ?? '').trim().toLowerCase();
+  if (v === 'daily') return [0, 1, 2, 3, 4, 5, 6];
+  const days = v
+    .split(',')
+    .map((d) => DAY_NAMES.indexOf(d.trim().slice(0, 3)))
+    .filter((i) => i >= 0);
+  return days.length > 0 ? [...new Set(days)].sort() : [0];
+}
+
+export function describeDays(days: number[]): string {
+  if (days.length === 7) return 'every day';
+  return days.map((d) => DAY_LABELS[d]).join(', ');
+}

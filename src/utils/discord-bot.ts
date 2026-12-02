@@ -78,6 +78,18 @@ export async function postMessage(
   return res.json() as Promise<{ id: string; channel_id: string }>;
 }
 
+/** Read a channel message (embeds, components). */
+export async function getMessage(
+  channelId: string,
+  messageId: string,
+): Promise<{ id: string; embeds?: object[]; components?: object[] }> {
+  const res = await fetch(`${DISCORD_API}/channels/${channelId}/messages/${messageId}`, {
+    headers: botHeaders(),
+  });
+  await checkOk(res, 'getMessage');
+  return res.json() as Promise<{ id: string; embeds?: object[]; components?: object[] }>;
+}
+
 /** Edit an existing channel message. */
 export async function editMessage(
   channelId: string,
