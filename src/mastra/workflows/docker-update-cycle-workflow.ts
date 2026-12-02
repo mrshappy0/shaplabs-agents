@@ -1,22 +1,18 @@
 /**
- * Docker Update Cycle Workflow (docker-update-cycle-workflow) — workflow-first approach
+ * Docker Update Cycle Workflow (docker-update-cycle-workflow)
  *
- * Compare to the earlier agent-first approach:
- *   Agent-first:  1 step → agent autonomously calls tools, discovers repos,
- *                 reasons about risk, writes a report. Black box.
- *
- *   Workflow-first (this file):
- *     Step 1  listContainersStep    → deterministic  (tool call)
- *     Step 2  checkRegistryStep     → deterministic  (tool call, batched)
- *     Step 3  mergeAndSplitStep     → deterministic  (pure logic, no I/O)
- *     Step 4  fetchChangelogsStep   → deterministic  (tool calls)
- *     Step 5  classifyUpdatesStep   → AI reasoning   (agent.generate, no tools)
- *
- * The agent only appears in the one step where LLM judgment is genuinely
- * needed: reading prose release notes and deciding safe / reviewFirst / skip.
- * Everything else is explicit, testable, and observable.
+ *   list-containers          → Unraid GraphQL (deterministic)
+ *   check-registry           → registry digests vs local imageId (deterministic)
+ *   merge-and-split          → needsUpdate / digestPinned / upToDate / errors
+ *   resolve-running-versions → find the semver behind floating tags
+ *   fetch-changelogs         → GitHub releases + upstream compose pins
+ *   classify-updates         → fixed rules decide; the LLM only summarises
+ *                              changelogs and may escalate safe → reviewFirst
+ *   auto-apply-safe-updates  → starts dockerApplyUpdatesWorkflow (unless autoApply: false)
+ *   notify-discord           → posts the report
  */
 
+import type { Mastra } from '@mastra/core/mastra';
 import { createWorkflow, createStep } from '@mastra/core/workflows';
 import { noopObserve } from '@mastra/core/tools';
 import { z } from 'zod';
@@ -32,6 +28,7 @@ import {
   type ResolveVersionOutput,
 } from '../tools/docker-tools';
 import { notifyUpdateReport } from '../../utils/discord-tools';
+import { classifyUpdate, headline, normalizeVersion, reviewAlwaysFromEnv } from '../../utils/update-rules';
 
 // Minimal execution context for calling a tool's `execute` directly from a
 // workflow step. These tools read env vars + their input, not the context;
@@ -108,6 +105,7 @@ const containerSchema = z.object({
   state: z.string(),
   status: z.string(),
   sourceUrl: z.string().nullable(),
+  templatePath: z.string().nullable(),
 });
 
 type Container = z.infer<typeof containerSchema>;
@@ -689,21 +687,75 @@ const fetchChangelogsStep = createStep({
   },
 });
 
-// ── Step 5: Classify updates (the only AI step) ───────────────────────────────
+// ── Step 5: Classify updates ──────────────────────────────────────────────────
 //
-// This is the ONLY step that uses an LLM. The agent receives fully structured
-// data — all the legwork was done deterministically in steps 1-4. The agent's
-// sole job is to read release notes and apply risk classification judgment.
+// Rules decide (src/utils/update-rules.ts): pre-release → skip; major or 0.x
+// minor bump, database image, explicit breaking-change notes or the user's
+// review list → reviewFirst; anything else → safe. Containers without an
+// Unraid template can't be updated by Unraid, so they're skipped.
 //
-// Pattern used: calling agent.generate() inside a step's execute function.
-// This gives us control over the prompt and lets us pass structuredOutput.
+// The LLM only writes a one-sentence summary per changelog and may raise
+// concerns, which moves a "safe" update to "reviewFirst". It cannot drop,
+// rename or downgrade anything, and the report (sections, counts, headline)
+// is built here in code. If the LLM call fails, the check still completes.
+
+const llmSummarySchema = z.object({
+  items: z.array(
+    z.object({
+      containerName: z.string(),
+      changesSummary: z.string().describe('One concrete sentence, past tense, about what changed.'),
+      concerns: z
+        .array(z.string())
+        .describe('Specific things to check before updating (migrations, config changes, known bugs). Empty if none.'),
+    }),
+  ),
+});
+
+type LlmSummary = z.infer<typeof llmSummarySchema>['items'][number];
+
+async function summarizeChangelogs(
+  mastraInstance: Mastra | undefined,
+  items: Array<{ containerName: string; currentVersion: string; latestVersion: string; githubRepo?: string; changelog: string }>,
+): Promise<Map<string, LlmSummary>> {
+  const out = new Map<string, LlmSummary>();
+  if (items.length === 0 || !mastraInstance) return out;
+
+  const agent = mastraInstance.getAgent('dockerClassifierAgent');
+  const prompt = [
+    'Summarise these container updates for a homelab owner.',
+    'For each container: one sentence on what changed between currentVersion and latestVersion,',
+    'and a list of concrete concerns ONLY if the notes describe something the owner must do or',
+    'watch for (migrations, config changes, removed features they may use, known regressions).',
+    'Return exactly one item per container, using the containerName given.',
+    '',
+    JSON.stringify(items, null, 2),
+  ].join('\n');
+
+  try {
+    const response = await agent.generate(prompt, {
+      structuredOutput: { schema: llmSummarySchema },
+    });
+    const names = new Set(items.map((i) => i.containerName));
+    for (const item of response.object?.items ?? []) {
+      // Ignore anything the model invented.
+      if (names.has(item.containerName)) out.set(item.containerName, item);
+    }
+  } catch (err) {
+    console.error('[docker-update-cycle-workflow] changelog summaries failed; continuing without them:', err);
+  }
+  return out;
+}
+
+function fallbackSummary(c: { githubRepo?: string; changelogError?: string }): string {
+  if (c.githubRepo) return `No summary available; see https://github.com/${c.githubRepo}/releases.`;
+  return c.changelogError ? `No changelog found (${c.changelogError}).` : 'No changelog found.';
+}
 
 const classifyUpdatesStep = createStep({
   id: 'classify-updates',
   description:
-    'The only AI step. Passes structured data (containers + changelogs) to the ' +
-    'dockerClassifierAgent, which classifies each update as safe/reviewFirst/skip. ' +
-    'The agent has no tools — it only reasons about the data provided.',
+    'Rule-based classification into safe / reviewFirst / skip, with LLM-written changelog ' +
+    'summaries that can only escalate safe → reviewFirst. Builds the full report in code.',
   inputSchema: z.object({
     needsUpdateWithChangelogs: z.array(containerWithChangelogSchema),
     digestPinnedWithCompose: z.array(digestPinnedWithComposeSchema),
@@ -716,148 +768,125 @@ const classifyUpdatesStep = createStep({
   }),
   outputSchema: dockerReportSchema,
   execute: async ({ inputData, mastra: mastraInstance }) => {
-    if (!mastraInstance) {
-      throw new Error('Mastra instance not available in workflow step context');
-    }
+    const { needsUpdateWithChangelogs, digestPinnedWithCompose, upToDate, registryErrors, totalCount, checkedAt } =
+      inputData;
+    const reviewAlways = reviewAlwaysFromEnv();
 
-    const agent = mastraInstance.getAgent('dockerClassifierAgent');
-    if (!agent) {
-      throw new Error(
-        'dockerClassifierAgent not found — make sure it is registered in src/mastra/index.ts',
-      );
-    }
-
-    const {
-      needsUpdateWithChangelogs,
-      digestPinnedWithCompose,
-      upToDate,
-      registryErrors,
-      totalCount,
-      checkedAt,
-    } = inputData;
-
-    // Build a structured prompt. The agent doesn't need to call any tools —
-    // all the data it needs to classify is right here.
-    const prompt = `
-You are classifying Docker container updates for a homelab Unraid server.
-Classify each update in the data below into safe / reviewFirst / skip.
-Every container must appear in exactly one output section.
-
-## Rules for filling the output schema fields
-
-currentVersion:
-  - Use runningVersion when it is not null (e.g. "3.4.1" or "0.17.3").
-  - runningVersion may be a resolved semver version discovered by matching the
-    local image digest against Docker Hub tags — trust it as the real version.
-  - When runningVersion IS null, fall back to the container's tag field
-    (e.g. "latest", "nightly"). NEVER output "(no current version)".
-  - Always strip any leading "v" prefix for consistency (e.g. "0.17.5" not "v0.17.5").
-
-latestVersion:
-  - Use the latestVersion field from the changelog data when present.
-  - Strip any leading "v" prefix for consistency (e.g. "0.17.7" not "v0.17.7").
-  - If no latestVersion is available but the changelog mentions a version tag,
-    extract it. Otherwise write the remote image tag (e.g. "latest").
-  - NEVER output "(no latest version)".
-
-changesSummary:
-  - Write a single, concrete sentence about what changed in the new release.
-  - When currentVersion and latestVersion are both semver (e.g. 0.17.3 → 0.17.7),
-    summarise ALL intermediate releases in the changelog, not just the latest.
-  - If no changelog is available, write: "No changelog found — check
-    <githubRepo or Docker Hub page> for release notes."
-
-notes (safeToUpdate only):
-  - ONLY use this field for operational context unrelated to the changelog, e.g.
-    "pinned version tag — update via Unraid template" or "shared image with immich_ml".
-  - NEVER repeat changelog information here.
-  - NEVER write "No changelog found" here — that belongs in changesSummary only.
-  - Omit the field entirely if there is nothing operationally notable.
-
-warnings (reviewFirst only):
-  - Be specific. "Manual check required" alone is not a warning. State WHY
-    the user must check: e.g. "Major version bump from 11 to 12 — check for
-    breaking config changes." or "GitHub repo was renamed; verify the correct
-    update path."
-
-composePinUpdates:
-  - parentProject MUST be the GitHub repo that OWNS THE COMPOSE FILE, not the
-    image source. E.g. for immich's postgres and redis pins, parentProject is
-    "immich-app/immich", not "postgres" or "redis" or "tensorchord/pgvecto-rs".
-  - serviceName is the service key inside that compose file (e.g. "postgres", "redis").
-
-Checked at: ${checkedAt}
-Total containers: ${totalCount}
-
-## Containers needing updates (${needsUpdateWithChangelogs.length})
-${JSON.stringify(needsUpdateWithChangelogs, null, 2)}
-
-## Digest-pinned containers (cannot be updated via Unraid UI) (${digestPinnedWithCompose.length})
-${JSON.stringify(digestPinnedWithCompose, null, 2)}
-
-## Up to date (${upToDate.length} containers) — copy these names VERBATIM into the output upToDate array
-${JSON.stringify(upToDate)}
-
-## Registry errors (${registryErrors.length})
-${JSON.stringify(registryErrors, null, 2)}
-
-Produce a complete report following the output schema exactly.
-IMPORTANT: The output upToDate array MUST contain every name listed above — do not omit, abbreviate, or truncate this list.
-`.trim();
-
-    const response = await agent.generate(prompt, {      structuredOutput: {
-        schema: dockerReportSchema,
-        // Use a secondary model for structured output to avoid conflicts
-        // with tool-calling constraints (same pattern as the agent-first workflow).
-        model: 'openai/gpt-5-mini',
+    const report: DockerReport = {
+      summary: {
+        checkedAt,
+        totalContainers: totalCount,
+        upToDate: upToDate.length,
+        updatesAvailable: 0,
+        composePinsToReview: 0,
+        registryErrors: registryErrors.length,
+        headline: '',
       },
+      safeToUpdate: [],
+      reviewFirst: [],
+      skip: [],
+      composePinUpdates: [],
+      registryErrors: registryErrors.map((e) => ({ containerName: e.containerName, error: e.error })),
+      upToDate,
+    };
+
+    // ── 1. Rules ──
+    const decided = needsUpdateWithChangelogs.map((c) => {
+      const currentVersion = normalizeVersion(c.runningVersion) ?? c.tag;
+      const latestVersion = normalizeVersion(c.latestVersion) ?? c.tag;
+      const cls =
+        c.templatePath === null
+          ? {
+              bucket: 'skip' as const,
+              reasons: ['No Unraid template (managed elsewhere, e.g. a compose stack); update it where it is defined.'],
+            }
+          : classifyUpdate({
+              containerName: c.name,
+              image: c.image,
+              tag: c.tag,
+              currentVersion: c.runningVersion,
+              latestVersion: c.latestVersion ?? null,
+              changelog: c.changelog,
+              reviewAlways,
+            });
+      return { c, currentVersion, latestVersion, cls };
     });
 
-    const result = response.object;
+    // ── 2. LLM summaries (optional) ──
+    const summaries = await summarizeChangelogs(
+      mastraInstance,
+      decided
+        .filter((d) => d.cls.bucket !== 'skip' && d.c.changelog)
+        .map((d) => ({
+          containerName: d.c.name,
+          currentVersion: d.currentVersion,
+          latestVersion: d.latestVersion,
+          githubRepo: d.c.githubRepo,
+          changelog: d.c.changelog!,
+        })),
+    );
 
-    // ── Post-AI corrections (deterministic overrides) ──
+    // ── 3. Merge ──
+    for (const { c, currentVersion, latestVersion, cls } of decided) {
+      const llm = summaries.get(c.name);
+      const item = {
+        containerName: c.name,
+        currentVersion,
+        latestVersion,
+        changesSummary: llm?.changesSummary ?? fallbackSummary(c),
+        githubRepo: c.githubRepo,
+      };
 
-    // 1. Guarantee upToDate list is complete — the AI may truncate 30+ names.
-    if (result.upToDate.length !== upToDate.length) {
-      result.upToDate = upToDate;
-      result.summary.upToDate = upToDate.length;
+      if (cls.bucket === 'skip') {
+        report.skip.push({ containerName: c.name, latestVersion, reason: cls.reasons.join(' ') });
+      } else if (cls.bucket === 'reviewFirst' || (llm?.concerns.length ?? 0) > 0) {
+        const warnings = cls.bucket === 'reviewFirst' ? [...cls.reasons] : [];
+        for (const concern of llm?.concerns ?? []) warnings.push(concern);
+        report.reviewFirst.push({ ...item, warnings });
+      } else {
+        report.safeToUpdate.push({ ...item, notes: cls.reasons.join(' ') });
+      }
     }
 
-    // 2. Guarantee ALL digest-pinned containers appear in composePinUpdates.
-    //    The AI drops them when it sees no changes — but they must be listed
-    //    so nothing is silently missing from the report.
-    const coveredByAI = new Set(result.composePinUpdates.map((c) => c.containerName));
+    // ── 4. Compose pins, straight from the upstream compose comparison ──
     for (const pinned of digestPinnedWithCompose) {
-      if (coveredByAI.has(pinned.name)) continue;
-      // Determine the parent project from the compose group, if known
-      const composeOwner = (pinned as { composeOwner?: string }).composeOwner;
-      const composeRepo = (pinned as { composeRepo?: string }).composeRepo;
       const parentProject =
-        composeOwner && composeRepo ? `${composeOwner}/${composeRepo}` : 'unknown';
-      const composeCheck = (pinned as { composeCheck?: { pinComparison: { service: string; upstreamImage: string; imageChanged: boolean; upstreamDigest: string; digestChanged: boolean; summary: string }[] } }).composeCheck;
-      const pin = composeCheck?.pinComparison?.[0];
-      result.composePinUpdates.push({
+        pinned.composeOwner && pinned.composeRepo ? `${pinned.composeOwner}/${pinned.composeRepo}` : 'unknown';
+      const check = pinned.composeCheck;
+      const service = pinned.name.split('_').pop() ?? pinned.name;
+      const pin =
+        check?.pinComparison.find((p) => p.yourDigest === pinned.digestPin) ??
+        check?.pinComparison.find((p) => p.service === service);
+      const breaking = check?.breakingChanges ?? [];
+      report.composePinUpdates.push({
         containerName: pinned.name,
-        serviceName: pin?.service ?? pinned.name.split('_').pop() ?? pinned.name,
+        serviceName: pin?.service ?? service,
         parentProject,
         imageChanged: pin?.imageChanged ?? false,
         digestChanged: pin?.digestChanged ?? false,
         currentImage: `${pinned.image}:${pinned.tag}`,
         newImage: pin?.imageChanged ? pin.upstreamImage : undefined,
-        notes: 'Digest-pinned container — no upstream compose changes detected.',
-        hasMigrationDocs: false,
+        notes: check?.error
+          ? `Upstream compose check failed: ${check.error}`
+          : pin
+            ? `${pin.summary}${breaking.length ? ` Release notes flag: ${breaking.slice(0, 2).join(' / ')}` : ''}`
+            : 'Digest-pinned; no matching service in the upstream compose file.',
+        hasMigrationDocs: breaking.length > 0,
       });
     }
-    result.summary.composePinsToReview = result.composePinUpdates.filter(
-      (c) => c.imageChanged || c.digestChanged,
-    ).length;
 
-    // 3. Strip empty notes strings from safeToUpdate (omit rather than "").
-    result.safeToUpdate = result.safeToUpdate.map(({ notes, ...rest }) =>
-      notes && notes.trim() ? { ...rest, notes } : rest,
-    );
+    // ── 5. Counts and headline ──
+    report.summary.updatesAvailable = report.safeToUpdate.length + report.reviewFirst.length;
+    report.summary.composePinsToReview = report.composePinUpdates.filter((c) => c.imageChanged || c.digestChanged).length;
+    report.summary.headline = headline({
+      total: totalCount,
+      safe: report.safeToUpdate.length,
+      reviewFirst: report.reviewFirst.length,
+      skip: report.skip.length,
+      errors: registryErrors.length,
+    });
 
-    return result;
+    return report;
   },
 });
 
@@ -879,8 +908,9 @@ const autoApplySafeUpdatesStep = createStep({
     'The check report is passed through unchanged.',
   inputSchema: dockerReportSchema,
   outputSchema: dockerReportSchema,
-  execute: async ({ inputData, mastra: mastraInstance }) => {
-    if (inputData.safeToUpdate.length > 0 && mastraInstance) {
+  execute: async ({ inputData, mastra: mastraInstance, getInitData }) => {
+    const { autoApply = true } = (getInitData() ?? {}) as { autoApply?: boolean };
+    if (autoApply && inputData.safeToUpdate.length > 0 && mastraInstance) {
       try {
         const workflow = mastraInstance.getWorkflow('dockerApplyUpdatesWorkflow');
         const run = await workflow.createRun();
@@ -919,15 +949,18 @@ const notifyDiscordStep = createStep({
 export const dockerUpdateCycleWorkflow = createWorkflow({
   id: 'docker-update-cycle-workflow',
   description:
-    'Workflow-first Docker update checker. ' +
-    'Steps 1-4 are fully deterministic (tool calls + logic). ' +
-    'Step 5 is the only AI step: it classifies updates via the dockerClassifierAgent ' +
-    'which receives structured data and produces a typed report.',
+    'Docker update checker. Lists containers, checks registries, fetches changelogs, ' +
+    'classifies each update with fixed rules (an LLM only summarises changelogs and can flag ' +
+    'concerns), auto-applies safe updates unless autoApply is false, and posts the report.',
   inputSchema: z.object({
     stateFilter: z
       .enum(['running', 'exited', 'all'])
       .optional()
       .describe('Filter containers by state. Defaults to "all".'),
+    autoApply: z
+      .boolean()
+      .optional()
+      .describe('Start dockerApplyUpdatesWorkflow for safe updates. Defaults to true; pass false for a report-only check.'),
   }),
   outputSchema: dockerReportSchema,
 })

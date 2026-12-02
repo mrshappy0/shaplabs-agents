@@ -30,7 +30,8 @@ Discord Channel
 
 dockerUpdateCycleWorkflow internals:
     list (Unraid GraphQL) → registry digest check → GitHub releases
-      → dockerClassifierAgent (gpt-5-mini, no tools): safe / reviewFirst / skip
+      → fixed rules (src/utils/update-rules.ts): safe / reviewFirst / skip
+      → dockerClassifierAgent (gpt-5-mini, no tools): changelog summaries; concerns can only escalate safe → reviewFirst
       → auto-apply safe updates → Discord embed (+ buttons for reviewFirst)
 
 Inngest cron (daily 18:00 UTC)
@@ -58,7 +59,7 @@ Inngest cron (daily 18:00 UTC)
    - **Step 2**: Checks each against its Docker registry for a digest change
    - **Step 3**: Merges results — splits into: needs update, digest-pinned, up-to-date, errors
    - **Step 4**: Fetches GitHub release notes for containers that have updates
-   - **Step 5**: `dockerClassifierAgent` reads changelogs and outputs structured JSON classification
+   - **Step 5**: fixed rules classify each update (pre-release → skip; major or 0.x minor bump, database image, explicit breaking-change notes or `DOCKER_UPDATE_REVIEW_ALWAYS` → reviewFirst; containers without an Unraid template → skip; otherwise safe). `dockerClassifierAgent` only writes changelog summaries and may flag concerns, which escalate safe → reviewFirst. Counts and headline are computed in code.
 6. The workflow auto-applies `safeToUpdate` containers via `dockerApplyUpdatesWorkflow`
 7. Posts results embed to Discord; if `reviewFirst` containers exist, posts approval buttons and saves state to `discord-pending.json`
 
@@ -117,8 +118,9 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/server/discord-gateway.ts` | Discord WebSocket Gateway — chat interface |
 | `src/server/discord-route.ts` | Hono route handler for Discord slash commands and button interactions |
 | `src/mastra/agents/docker-manager-agent.ts` | Primary agent: orchestrates workflows, talks to user, holds memory |
-| `src/mastra/agents/docker-classifier-agent.ts` | LLM-only classifier: no tools, reads changelogs, outputs risk classification |
-| `src/mastra/workflows/docker-update-cycle-workflow.ts` | Check workflow (deterministic steps + one AI classify step) |
+| `src/mastra/agents/docker-classifier-agent.ts` | Changelog summariser: no tools; summaries and concerns only |
+| `src/utils/update-rules.ts` | Rule-based safe / reviewFirst / skip classification and version normalisation |
+| `src/mastra/workflows/docker-update-cycle-workflow.ts` | Check workflow (deterministic steps; LLM only summarises changelogs) |
 | `src/mastra/workflows/docker-apply-updates-workflow.ts` | 3-step apply workflow: preflight → mutate → verify |
 | `src/mastra/workflows/docker-cron-workflow.ts` | Inngest cron wrapper (thin — just calls the manager agent) |
 | `src/mastra/tools/docker-tools.ts` | All Unraid/registry/GitHub tool definitions |
