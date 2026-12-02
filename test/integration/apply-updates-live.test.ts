@@ -7,7 +7,7 @@
  *   - the update script "succeeds" even when the pull failed, leaving the old image.
  * The workflow must judge success by the container's imageId, not by the HTTP response.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   APPLY_TIMING,
   dockerApplyUpdatesWorkflow,
@@ -216,5 +216,47 @@ describe('dockerApplyUpdatesWorkflow (live mutations, mocked Unraid)', () => {
     const other = reports.find((r) => r.succeeded.length === 0)!;
     expect(other.skipped.map((s) => s.reason).join(' ')).toContain('Already being updated');
     expect(other.summary.requested).toBe(1);
+  });
+});
+
+describe('dockerApplyUpdatesWorkflow: apps in use', () => {
+  const JELLYFIN = 'http://jellyfin.test:8096';
+  const jellyfin = { id: 'j1', name: 'jellyfin', image: 'lscr.io/linuxserver/jellyfin:latest', imageId: 'sha256:old' };
+  const sessions = (playing: number) => ({
+    match: `${JELLYFIN}/Sessions`,
+    respond: () => json([...Array(playing).fill({ NowPlayingItem: { Name: 'A film' } }), { DeviceName: 'idle tv' }]),
+  });
+
+  it('does not restart Jellyfin while someone is watching', async () => {
+    vi.stubEnv('JELLYFIN_URL', JELLYFIN);
+    vi.stubEnv('JELLYFIN_API_KEY', 'k');
+    const calls = mockFetch([sessions(2), ...fakeUnraid([jellyfin], { jellyfin: 'swap' })]);
+
+    const report = await run(['jellyfin']);
+
+    expect(calls.filter(isMutation)).toHaveLength(0);
+    expect(report.succeeded).toEqual([]);
+    expect(report.skipped[0].reason).toContain('Someone is watching on Jellyfin (2 streams)');
+  });
+
+  it('updates Jellyfin when nobody is watching', async () => {
+    vi.stubEnv('JELLYFIN_URL', JELLYFIN);
+    vi.stubEnv('JELLYFIN_API_KEY', 'k');
+    const calls = mockFetch([sessions(0), ...fakeUnraid([jellyfin], { jellyfin: 'swap' })]);
+
+    const report = await run(['jellyfin']);
+
+    expect(calls.filter(isMutation)).toHaveLength(1);
+    expect(report.succeeded.map((c) => c.containerName)).toEqual(['jellyfin']);
+  });
+
+  it('still never updates it twice when two runs overlap (the session check awaits)', async () => {
+    vi.stubEnv('JELLYFIN_URL', JELLYFIN);
+    vi.stubEnv('JELLYFIN_API_KEY', 'k');
+    const calls = mockFetch([sessions(0), ...fakeUnraid([jellyfin], { jellyfin: '504' }, 5)]);
+
+    await Promise.all([run(['jellyfin']), run(['jellyfin'])]);
+
+    expect(calls.filter(isMutation)).toHaveLength(1);
   });
 });

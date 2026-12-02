@@ -43,6 +43,7 @@ import {
   type UpdateDockerContainerOutput,
 } from '../tools/docker-tools';
 import { notifyApplyReport } from '../../utils/discord-tools';
+import { busyReason } from '../../utils/app-checks';
 
 // Minimal execution context for calling a tool's `execute` directly from a
 // workflow step — see the note in docker-update-cycle-workflow.ts.
@@ -436,7 +437,14 @@ const applyUpdatesStep = createStep({
         });
         continue;
       }
+      // Don't restart an app that is in use (e.g. someone watching on Jellyfin).
+      const busy = await busyReason(container.image);
+      if (busy) {
+        locked.push({ containerName: container.containerName, reason: busy });
+        continue;
+      }
       // Another run (cron auto-apply, a button, chat) is already updating it.
+      // No await between this check and applying.add(), or two runs could both pass it.
       if (applying.has(container.containerName)) {
         locked.push({
           containerName: container.containerName,

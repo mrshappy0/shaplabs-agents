@@ -46,6 +46,8 @@ Fill in `.env`. Every variable is described below.
 | `DOCKERHUB_TOKEN` | Access token from [hub.docker.com/settings/security](https://hub.docker.com/settings/security). Prevents `401 Unauthorized` on anonymous pulls for some images. |
 | `DOCKER_UPDATE_REVIEW_ALWAYS` | Optional. Comma-separated container names that always need approval in Discord, even for patch updates (e.g. `immich,homeassistant`). |
 | `JACKETT_URL`, `JACKETT_API_KEY` | Optional. When set, a Jackett update that removes indexers only needs approval if one of them is configured in your Jackett (read through its API). Unset means any removal needs approval. |
+| `JELLYFIN_URL`, `JELLYFIN_API_KEY` | Optional. When set, Jellyfin isn't restarted while someone is watching; it's tried again at the next daily check. |
+| `DOCKER_REBUILD_DAYS` | Optional. Days that rebuild-only updates (same app version, new image) are applied: `sun` (default), `sat,sun`, or `daily`. Updates that change the app version apply every day. |
 
 ### Discord bot
 

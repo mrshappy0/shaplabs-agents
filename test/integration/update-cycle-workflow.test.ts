@@ -213,6 +213,7 @@ describe('dockerUpdateCycleWorkflow: what is actually being installed', () => {
   }
 
   it('reports the image version, ignores pre-release notes, and calls a same-version rebuild a rebuild', async () => {
+    vi.stubEnv('DOCKER_REBUILD_DAYS', 'daily');
     mockFetch(queueRoutes());
     const generate = vi.spyOn(dockerClassifierAgent, 'generate').mockResolvedValue({
       object: { items: [{ containerName: 'prowlarr', changesSummary: 'Adds new indexers.', concerns: [] }] },
@@ -241,6 +242,31 @@ describe('dockerUpdateCycleWorkflow: what is actually being installed', () => {
     expect(prompt).not.toContain('BREAKING');
     expect(prompt).not.toContain('"radarr"');
     expect(prompt).not.toContain('"sonarr"');
+  });
+  it('holds rebuild-only updates until a rebuild day, and still applies real version changes', async () => {
+    vi.stubEnv('DOCKER_REBUILD_DAYS', 'sun');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-02T18:00:00Z')); // a Wednesday
+    mockFetch(queueRoutes());
+    vi.spyOn(dockerClassifierAgent, 'generate').mockResolvedValue({ object: { items: [] } } as never);
+
+    try {
+      const report = await runCheck();
+      expect(names(report.safeToUpdate)).toEqual(['prowlarr', 'sonarr']);
+      expect(report.skip).toEqual([
+        {
+          containerName: 'radarr',
+          latestVersion: '7.0.3.10918',
+          reason: 'Rebuild only (app version unchanged); rebuilds are applied on Sundays.',
+        },
+      ]);
+
+      vi.setSystemTime(new Date('2026-12-06T18:00:00Z')); // Sunday
+      const sunday = await runCheck();
+      expect(names(sunday.safeToUpdate)).toEqual(['prowlarr', 'radarr', 'sonarr']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

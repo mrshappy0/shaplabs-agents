@@ -89,3 +89,43 @@ export function appCheckCovers(image: string): string | null {
   if (/(^|\/)jackett$/i.test(image)) return 'removed indexers (checked against the configured indexers in code)';
   return null;
 }
+
+// ── Busy checks: run right before a container is restarted ───────────────────
+//
+// Jellyfin: don't restart it while someone is watching. It's tried again at
+// the next check (the update is still available then).
+//
+// Env (optional; unset = no check, update as before):
+//   JELLYFIN_URL      e.g. http://192.168.1.195:8096
+//   JELLYFIN_API_KEY  an API key from Dashboard → API Keys
+
+async function jellyfinStreams(baseUrl: string, apiKey: string): Promise<number> {
+  const res = await fetch(`${baseUrl.replace(/\/$/, '')}/Sessions?activeWithinSeconds=600`, {
+    headers: { Authorization: `MediaBrowser Token="${apiKey}"` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`Jellyfin API ${res.status}`);
+  const sessions = (await res.json()) as Array<{ NowPlayingItem?: unknown }>;
+  return sessions.filter((s) => s.NowPlayingItem).length;
+}
+
+/**
+ * Why this container shouldn't be restarted right now, or null to go ahead.
+ * Never throws: if the app can't be asked, the update goes ahead as before.
+ */
+export async function busyReason(image: string): Promise<string | null> {
+  if (/(^|\/)jellyfin$/i.test(image)) {
+    const url = process.env.JELLYFIN_URL;
+    const key = process.env.JELLYFIN_API_KEY;
+    if (!url || !key) return null;
+    try {
+      const n = await jellyfinStreams(url, key);
+      if (n > 0) {
+        return `Someone is watching on Jellyfin (${n} stream${n === 1 ? '' : 's'}); not restarting it now. It is tried again at the next check.`;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
