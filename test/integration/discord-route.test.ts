@@ -70,8 +70,8 @@ describe('POST /api/discord', () => {
     }
   });
 
-  it('acks /docker-check immediately and runs the manager agent in the background', async () => {
-    const { mastra, generate } = fakeMastra();
+  it('acks /docker-check immediately and runs the update-cycle workflow in the background', async () => {
+    const { mastra, generate, start } = fakeMastra();
     const res = await createDiscordRouteHandler(mastra)(
       await signedRequest({ type: 2, data: { name: 'docker-check' }, token: 'itok' }),
     );
@@ -80,10 +80,10 @@ describe('POST /api/discord', () => {
     expect(body.data.flags).toBe(64);
 
     await flush();
-    expect(generate).toHaveBeenCalledTimes(1);
-    expect(generate.mock.calls[0][1]).toEqual({
-      memory: { resource: 'discord', thread: 'discord-test-channel-chat' },
-    });
+    // Deterministic path: the workflow runs directly, no LLM decision involved.
+    expect(mastra.getWorkflow).toHaveBeenCalledWith('dockerUpdateCycleWorkflow');
+    expect(start).toHaveBeenCalledWith({ inputData: { stateFilter: 'all' } });
+    expect(generate).not.toHaveBeenCalled();
   });
 
   it('tells the user when an apply_one button refers to an expired run', async () => {
