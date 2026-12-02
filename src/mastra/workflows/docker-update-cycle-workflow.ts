@@ -27,7 +27,7 @@ import {
   type CheckRegistryUpdatesOutput,
   type ResolveVersionOutput,
 } from '../tools/docker-tools';
-import { notifyUpdateReport } from '../../utils/discord-tools';
+import { notifyUpdateReport, type NotifyMode } from '../../utils/discord-tools';
 import { classifyUpdate, headline, normalizeVersion, reviewAlwaysFromEnv } from '../../utils/update-rules';
 
 // Minimal execution context for calling a tool's `execute` directly from a
@@ -938,8 +938,9 @@ const notifyDiscordStep = createStep({
   description: 'Posts the final update report to Discord via webhook. Pass-through — the report is returned unchanged as the workflow output.',
   inputSchema: dockerReportSchema,
   outputSchema: dockerReportSchema,
-  execute: async ({ inputData }) => {
-    await notifyUpdateReport(inputData);
+  execute: async ({ inputData, getInitData }) => {
+    const { notify = 'always' } = (getInitData() ?? {}) as { notify?: NotifyMode };
+    await notifyUpdateReport(inputData, notify);
     return inputData;
   },
 });
@@ -961,6 +962,10 @@ export const dockerUpdateCycleWorkflow = createWorkflow({
       .boolean()
       .optional()
       .describe('Start dockerApplyUpdatesWorkflow for safe updates. Defaults to true; pass false for a report-only check.'),
+    notify: z
+      .enum(['always', 'actionable'])
+      .optional()
+      .describe('"always" (default) posts every report; "actionable" posts only when there is something new to do.'),
   }),
   outputSchema: dockerReportSchema,
 })

@@ -2,8 +2,15 @@
  * Pending review-first container state for Discord approval buttons.
  *
  * Stored as a JSON file alongside mastra.db — no extra DB driver needed.
- * Entries expire after 24 hours via pruneExpired().
+ * Entries expire after PENDING_TTL_MS (7 days) via pruneExpired(). A daily
+ * check re-finds the same review-first updates, so a TTL shorter than a day
+ * or two would re-prompt for them every day.
+ *
+ * Each container has at most one live approval: saving a newer run removes
+ * that container from older runs (their buttons then report "superseded").
  */
+
+export const PENDING_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -42,15 +49,39 @@ function writeStore(store: Store): void {
   writeFileSync(STORE_PATH, JSON.stringify(store, null, 2), 'utf8');
 }
 
-/** Save review-first containers awaiting Discord approval. */
+/**
+ * Save review-first containers awaiting Discord approval. The same containers
+ * are removed from any older run, so only the newest buttons stay live.
+ */
 export function savePending(
   runId: string,
   channelId: string,
   containers: PendingContainer[],
 ): void {
   const store = readStore();
+  const names = new Set(containers.map((c) => c.containerName));
+  for (const [id, entry] of Object.entries(store)) {
+    if (id === runId) continue;
+    entry.containers = entry.containers.filter((c) => !names.has(c.containerName));
+    if (entry.containers.length === 0) delete store[id];
+  }
   store[runId] = { channelId, containers, createdAt: Date.now() };
   writeStore(store);
+}
+
+/**
+ * The live (not expired) approval for a container, if any. Used to avoid
+ * re-posting an approval for an update that is already waiting.
+ */
+export function findLivePending(containerName: string): (PendingContainer & { runId: string }) | null {
+  const store = readStore();
+  const cutoff = Date.now() - PENDING_TTL_MS;
+  for (const [runId, entry] of Object.entries(store)) {
+    if (entry.createdAt < cutoff) continue;
+    const hit = entry.containers.find((c) => c.containerName === containerName);
+    if (hit) return { ...hit, runId };
+  }
+  return null;
 }
 
 /** Retrieve pending containers for a runId. Returns null if not found. */
@@ -70,10 +101,10 @@ export function deletePending(runId: string): void {
   writeStore(store);
 }
 
-/** Remove entries older than 24 hours. */
+/** Remove entries older than PENDING_TTL_MS. */
 export function pruneExpired(): void {
   const store = readStore();
-  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const cutoff = Date.now() - PENDING_TTL_MS;
   let changed = false;
   for (const [runId, entry] of Object.entries(store)) {
     if (entry.createdAt < cutoff) {

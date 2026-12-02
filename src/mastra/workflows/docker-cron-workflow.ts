@@ -25,7 +25,8 @@ const runDailyCheckStep = createStep({
 
     const workflow = mastra.getWorkflow('dockerUpdateCycleWorkflow');
     const run = await workflow.createRun();
-    const result = await run.start({ inputData: { stateFilter: 'all' } });
+    // Quiet unless there is something to do: a daily "all up to date" post is noise.
+    const result = await run.start({ inputData: { stateFilter: 'all', notify: 'actionable' } });
 
     // getWorkflow() is loosely typed, so read the report defensively.
     const headline =

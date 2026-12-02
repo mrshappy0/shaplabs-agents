@@ -16,11 +16,13 @@
  *
  * Security:
  *   - Ed25519 signature verified on every request via Web Crypto API (no extra deps)
+ *   - Approval buttons are limited to DISCORD_APPROVER_IDS (comma-separated user ids) when set
  *   - DISCORD_PUBLIC_KEY env var holds the app's public key from Discord Developer Portal
  */
 
 import type { Mastra } from '@mastra/core/mastra';
-import { getPending, deletePending, removeContainerFromPending } from '../utils/discord-pending';
+import { getPending, removeContainerFromPending } from '../utils/discord-pending';
+import type { ApplyUpdatesReport } from '../mastra/workflows/docker-apply-updates-workflow';
 import { editInteractionResponse, followupMessage, clearChannelMessages } from '../utils/discord-bot';
 import { gatewayThreadId } from './discord-gateway';
 import { Memory } from '@mastra/memory';
@@ -94,6 +96,100 @@ const EPHEMERAL = 64; // message flag — only visible to the user who triggered
 
 // ── Button handlers (fire-and-forget) ────────────────────────────────────────
 
+/**
+ * Containers with an apply running from a button click. Guards against double
+ * clicks (and Apply All racing a single button) without consuming the pending
+ * approval before we know the outcome.
+ */
+const inFlight = new Set<string>();
+
+/**
+ * Who may click approval buttons. DISCORD_APPROVER_IDS is a comma-separated
+ * list of Discord user ids. Unset means anyone who can see the channel.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function isApprover(interaction: any): boolean {
+  const allowed = (process.env.DISCORD_APPROVER_IDS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  const userId: string | undefined = interaction?.member?.user?.id ?? interaction?.user?.id;
+  return !!userId && allowed.includes(userId);
+}
+
+async function safeFollowup(appId: string, token: string, content: string): Promise<void> {
+  // Interaction tokens expire after 15 minutes; a long apply can outlive it.
+  // The apply workflow posts its own report to the channel either way.
+  try {
+    await followupMessage(appId, token, { content, flags: EPHEMERAL });
+  } catch (err) {
+    console.warn('[discord-route] follow-up failed (token likely expired):', err);
+  }
+}
+
+/**
+ * Run the apply workflow for approved containers. Pending approvals are only
+ * removed for containers that were updated or can't be applied (skipped);
+ * failed or still-updating ones keep their button so the user can retry.
+ */
+async function applyApproved(
+  mastra: Mastra,
+  appId: string,
+  token: string,
+  runId: string,
+  names: string[],
+): Promise<void> {
+  const busy = names.filter((n) => inFlight.has(n));
+  const todo = names.filter((n) => !inFlight.has(n));
+  if (todo.length === 0) {
+    await editInteractionResponse(appId, token, {
+      content: `⏳ ${busy.map((n) => `**${n}**`).join(', ')} ${busy.length === 1 ? 'is' : 'are'} already being applied.`,
+    });
+    return;
+  }
+
+  for (const n of todo) inFlight.add(n);
+  try {
+    await editInteractionResponse(appId, token, {
+      content:
+        `🔄 Applying ${todo.map((n) => `**${n}**`).join(', ')}... results will be posted in the channel.` +
+        (busy.length ? ` (${busy.join(', ')} already in progress.)` : ''),
+    });
+
+    let report: ApplyUpdatesReport;
+    try {
+      const run = await mastra.getWorkflow('dockerApplyUpdatesWorkflow').createRun();
+      const result = await run.start({
+        inputData: { containers: todo.map((containerName) => ({ containerName })), dryRun: false },
+      });
+      if (result.status !== 'success') throw new Error(`apply workflow ended with status "${result.status}"`);
+      report = (result as { result: ApplyUpdatesReport }).result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await safeFollowup(appId, token, `❌ Apply failed: ${msg}. The approval buttons still work.`);
+      return;
+    }
+
+    const done = new Set([
+      ...report.succeeded.map((c) => c.containerName),
+      ...report.skipped.map((c) => c.containerName),
+    ]);
+    for (const n of todo) if (done.has(n)) removeContainerFromPending(runId, n);
+
+    const kept = todo.filter((n) => !done.has(n));
+    if (kept.length > 0) {
+      await safeFollowup(
+        appId,
+        token,
+        `⚠️ ${kept.map((n) => `**${n}**`).join(', ')} did not finish updating. Its approval button still works if you want to retry.`,
+      );
+    }
+  } finally {
+    for (const n of todo) inFlight.delete(n);
+  }
+}
+
 async function handleApplyOne(
   mastra: Mastra,
   appId: string,
@@ -102,46 +198,18 @@ async function handleApplyOne(
   containerName: string,
 ): Promise<void> {
   const pending = getPending(runId);
+  const target = pending?.containers.find((c) => c.containerName === containerName);
 
-  if (!pending) {
-    await editInteractionResponse(appId, token, {
-      content: `⚠️ Pending state for run \`${runId}\` not found — it may have expired (24h) or already been applied.`,
-    });
-    return;
-  }
-
-  const target = pending.containers.find(c => c.containerName === containerName);
   if (!target) {
     await editInteractionResponse(appId, token, {
-      content: `⚠️ Container \`${containerName}\` not found in run \`${runId}\`.`,
+      content:
+        `⚠️ **${containerName}** is not waiting in this approval any more: it was already applied, ` +
+        'a newer check replaced this prompt, or it expired. Run `/docker-check` for a fresh one.',
     });
     return;
   }
 
-  await editInteractionResponse(appId, token, {
-    content: `🔄 Applying **${containerName}**... check the channel for results.`,
-  });
-
-  // Remove this container from pending before launching the workflow so that
-  // a second click on the same button can't trigger a duplicate apply.
-  removeContainerFromPending(runId, containerName);
-
-  try {
-    const workflow = mastra.getWorkflow('dockerApplyUpdatesWorkflow');
-    const run = await workflow.createRun();
-    await run.start({
-      inputData: {
-        containers: [{ containerName: target.containerName }],
-        dryRun: false,
-      },
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    await followupMessage(appId, token, {
-      content: `❌ Apply failed for **${containerName}**: ${msg}`,
-      flags: EPHEMERAL,
-    });
-  }
+  await applyApproved(mastra, appId, token, runId, [target.containerName]);
 }
 
 async function handleApplyAll(
@@ -154,35 +222,14 @@ async function handleApplyAll(
 
   if (!pending || pending.containers.length === 0) {
     await editInteractionResponse(appId, token, {
-      content: `⚠️ No pending containers for run \`${runId}\`. May have expired or already been applied.`,
+      content:
+        '⚠️ Nothing is waiting in this approval any more: it was already applied, a newer check ' +
+        'replaced it, or it expired. Run `/docker-check` for a fresh one.',
     });
     return;
   }
 
-  const names = pending.containers.map(c => `**${c.containerName}**`).join(', ');
-  await editInteractionResponse(appId, token, {
-    content: `🔄 Applying all review-first containers: ${names}... check the channel for results.`,
-  });
-
-  // Consume the pending state so it can't be double-applied
-  deletePending(runId);
-
-  try {
-    const workflow = mastra.getWorkflow('dockerApplyUpdatesWorkflow');
-    const run = await workflow.createRun();
-    await run.start({
-      inputData: {
-        containers: pending.containers.map(c => ({ containerName: c.containerName })),
-        dryRun: false,
-      },
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    await followupMessage(appId, token, {
-      content: `❌ Apply all failed: ${msg}`,
-      flags: EPHEMERAL,
-    });
-  }
+  await applyApproved(mastra, appId, token, runId, pending.containers.map((c) => c.containerName));
 }
 
 async function handleClear(
@@ -304,6 +351,13 @@ export function createDiscordRouteHandler(mastra: Mastra): AnyHandler {
     // ── Button clicks ───────────────────────────────────────────────────────
     if (type === InteractionType.MESSAGE_COMPONENT) {
       const customId: string = (data?.custom_id as string) ?? '';
+
+      if (!isApprover(interaction)) {
+        return jsonResponse({
+          type: ResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+          data: { content: "🚫 You're not on the list of people who can approve updates.", flags: EPHEMERAL },
+        });
+      }
 
       if (customId.startsWith('apply_all:')) {
         const runId = customId.slice('apply_all:'.length);

@@ -2,9 +2,11 @@
  * Discord interactions endpoint — real Ed25519 signatures, Mastra stubbed.
  */
 import type { Mastra } from '@mastra/core/mastra';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { existsSync, rmSync } from 'node:fs';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getPending, savePending } from '../../src/utils/discord-pending';
 import { createDiscordRouteHandler } from '../../src/server/discord-route';
-import { mockFetch } from '../helpers/fetch-mock';
+import { json, mockFetch } from '../helpers/fetch-mock';
 
 let keys: CryptoKeyPair;
 
@@ -32,9 +34,18 @@ async function signedRequest(payload: unknown, { tamper = false } = {}) {
   return { req: { raw } };
 }
 
-function fakeMastra() {
+const applyReport = (succeeded: string[], failed: string[] = []) => ({
+  status: 'success',
+  result: {
+    succeeded: succeeded.map((containerName) => ({ containerName, success: true, message: 'ok' })),
+    failed: failed.map((containerName) => ({ containerName, success: false, message: 'still on old image' })),
+    skipped: [],
+  },
+});
+
+function fakeMastra(startImpl?: () => Promise<unknown>) {
   const generate = vi.fn().mockResolvedValue({ text: 'ok' });
-  const start = vi.fn().mockResolvedValue({ status: 'success' });
+  const start = startImpl ? vi.fn(startImpl) : vi.fn().mockResolvedValue(applyReport([]));
   const mastra = {
     getAgent: vi.fn(() => ({ generate })),
     getWorkflow: vi.fn(() => ({ createRun: vi.fn(async () => ({ start })) })),
@@ -99,11 +110,93 @@ describe('POST /discord', () => {
     expect(start).not.toHaveBeenCalled();
     expect(calls).toHaveLength(1);
     expect(calls[0].method).toBe('PATCH');
-    expect(JSON.parse(calls[0].body!).content).toContain('not found');
+    expect(JSON.parse(calls[0].body!).content).toContain('not waiting in this approval any more');
   });
 
   it('rejects unknown interaction types with 400', async () => {
     const res = await createDiscordRouteHandler(fakeMastra().mastra)(await signedRequest({ type: 99 }));
     expect(res.status).toBe(400);
+  });
+});
+
+describe('approval buttons', () => {
+  const storePath = process.env.DISCORD_PENDING_PATH!;
+  const pendingItem = (name: string) => ({ containerName: name, currentVersion: '1', latestVersion: '2', warnings: [] });
+  const discordRoutes = () =>
+    mockFetch([
+      { match: /\/webhooks\/test-app-id\/itok\/messages\/@original$/, respond: () => new Response(null, { status: 200 }) },
+      { match: /\/webhooks\/test-app-id\/itok/, respond: () => json({ id: 'f1' }) },
+    ]);
+  const click = (customId: string, userId = 'u-approver') =>
+    signedRequest({ type: 3, data: { custom_id: customId }, token: 'itok', member: { user: { id: userId } } });
+
+  beforeEach(() => {
+    if (existsSync(storePath)) rmSync(storePath);
+  });
+  afterEach(() => {
+    delete process.env.DISCORD_APPROVER_IDS;
+  });
+
+  it('refuses clicks from users not in DISCORD_APPROVER_IDS', async () => {
+    process.env.DISCORD_APPROVER_IDS = 'u-approver, u-other';
+    savePending('run1', 'test-channel', [pendingItem('radarr')]);
+    const { mastra, start } = fakeMastra();
+
+    const res = await createDiscordRouteHandler(mastra)(await click('apply_one:run1:radarr', 'u-stranger'));
+    const body = (await res.json()) as { type: number; data: { content: string; flags: number } };
+
+    expect(body.type).toBe(4);
+    expect(body.data.flags).toBe(64);
+    expect(body.data.content).toContain('not on the list');
+    await flush();
+    expect(start).not.toHaveBeenCalled();
+    expect(getPending('run1')?.containers).toHaveLength(1);
+  });
+
+  it('lets a listed approver apply, and clears the approval once the update succeeded', async () => {
+    process.env.DISCORD_APPROVER_IDS = 'u-approver';
+    discordRoutes();
+    savePending('run1', 'test-channel', [pendingItem('radarr'), pendingItem('sonarr')]);
+    const { mastra, start } = fakeMastra(async () => applyReport(['radarr']));
+
+    await createDiscordRouteHandler(mastra)(await click('apply_one:run1:radarr'));
+    await flush();
+
+    expect(start).toHaveBeenCalledWith({ inputData: { containers: [{ containerName: 'radarr' }], dryRun: false } });
+    expect(getPending('run1')?.containers.map((c) => c.containerName)).toEqual(['sonarr']);
+  });
+
+  it('keeps the approval when the update failed, so the button can be retried', async () => {
+    const calls = discordRoutes();
+    savePending('run1', 'test-channel', [pendingItem('radarr')]);
+    const { mastra } = fakeMastra(async () => applyReport([], ['radarr']));
+
+    await createDiscordRouteHandler(mastra)(await click('apply_one:run1:radarr'));
+    await flush();
+
+    expect(getPending('run1')?.containers.map((c) => c.containerName)).toEqual(['radarr']);
+    const followup = calls.find((c) => c.method === 'POST');
+    expect(JSON.parse(followup!.body!).content).toContain('still works');
+  });
+
+  it('ignores a second click while the first apply is still running', async () => {
+    const calls = discordRoutes();
+    savePending('run1', 'test-channel', [pendingItem('radarr')]);
+    let finish!: (v: unknown) => void;
+    const { mastra, start } = fakeMastra(() => new Promise((r) => (finish = r)));
+    const handler = createDiscordRouteHandler(mastra);
+
+    await handler(await click('apply_one:run1:radarr'));
+    await flush();
+    await handler(await click('apply_all:run1'));
+    await flush();
+
+    expect(start).toHaveBeenCalledTimes(1);
+    const edits = calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(c.body!).content as string);
+    expect(edits.at(-1)).toContain('already being applied');
+
+    finish(applyReport(['radarr']));
+    await flush();
+    expect(getPending('run1')).toBeNull();
   });
 });

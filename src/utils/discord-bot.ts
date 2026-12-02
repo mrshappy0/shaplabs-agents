@@ -148,6 +148,9 @@ interface ReviewContainer {
  * We put Apply-All on the first row, then individual containers after.
  * If there are more than 9 individual containers (4 in row 1, 5 in row 2) we truncate — edge case.
  */
+/** Individual container buttons that fit next to Apply All (4 in row 1 + 5 in row 2). */
+export const MAX_APPROVAL_BUTTONS = 9;
+
 export function buildApprovalComponents(
   runId: string,
   containers: ReviewContainer[],
