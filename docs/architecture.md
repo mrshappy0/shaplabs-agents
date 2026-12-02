@@ -45,8 +45,11 @@ Inngest cron (daily 18:00 UTC)
 1. Discord Gateway (WebSocket, `discord-gateway.ts`) receives a `MESSAGE_CREATE` event
 2. Filters: must be in `DISCORD_CHANNEL_ID`, must not be a bot, must have content
 3. Calls `dockerManagerAgent.generate(message, { memory: { resource, thread } })`
-4. Memory loads the last 20 messages from the shared thread — includes any recent check results
-5. Agent replies; reply is posted back to the channel via the bot token
+4. Memory loads the last 20 messages from the shared thread (the conversation, not cron or slash-command results)
+5. The agent has two tools (`src/mastra/tools/docker-chat-tools.ts`):
+   - `check-docker-updates`: runs the check workflow **report-only** (`autoApply: false`, `notify: 'never'`). Nothing is applied or posted; the agent summarises.
+   - `apply-docker-updates`: applies only the containers the user explicitly named (or a dry run).
+6. Agent replies; reply is posted back to the channel via the bot token
 
 ### Flow 2: `/docker-check` slash command
 
@@ -97,8 +100,9 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
   scheduled/slash checks deterministic and stops large check reports from
   crowding out real conversation in the agent's context window.
 - Because of this, when you ask the chat agent about update status it runs a
-  **fresh** check rather than answering from a stale/absent cached result — see
-  the agent's instructions in `docker-manager-agent.ts`.
+  **fresh, report-only** check rather than answering from a stale/absent cached
+  result. A chat question never applies updates; only the daily cron,
+  `/docker-check`, Apply buttons and an explicit "update X" in chat do.
 
 ## Security
 
