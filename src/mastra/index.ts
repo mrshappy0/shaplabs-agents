@@ -8,6 +8,7 @@ import { serve } from '@mastra/inngest';
 import { inngest } from './inngest';
 import { createDiscordRouteHandler } from '../server/discord-route';
 import { startDiscordGateway } from '../server/discord-gateway';
+import { internalOnly } from '../server/internal-only';
 import { dockerUpdateCycleWorkflow } from './workflows/docker-update-cycle-workflow';
 import { dockerApplyUpdatesWorkflow } from './workflows/docker-apply-updates-workflow';
 import { dockerCronWorkflow } from './workflows/docker-cron-workflow';
@@ -28,7 +29,7 @@ export const mastra = new Mastra({
       secret: process.env.MASTRA_JWT_SECRET!,
       public: [
         '/discord',       // Ed25519 signature-verified by Discord
-        '/inngest',       // Internal Docker network only
+        '/inngest',       // Not funneled; proxied requests rejected by internalOnly()
         '/studio/*',      // Studio SPA + static assets
         '/studio',        // Studio root
       ],
@@ -40,7 +41,9 @@ export const mastra = new Mastra({
       {
         path: '/inngest',
         method: 'ALL' as const,
-        createHandler: async ({ mastra }: { mastra: Mastra }) => serve({ mastra, inngest }),
+        // Inngest reaches this over the Docker network only; refuse anything
+        // that came through a proxy such as Tailscale Funnel (see internal-only.ts).
+        createHandler: async ({ mastra }: { mastra: Mastra }) => internalOnly(serve({ mastra, inngest })),
       },
       {
         path: '/discord',
