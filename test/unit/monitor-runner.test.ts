@@ -166,6 +166,24 @@ describe('monitor runner', () => {
     expect(sent[sent.length - 1].ts).toBe(at(5 + AGENTS[AGENT].maxDelayMin).getTime());
   });
 
+  it('heartbeat wakes a "not set up" monitor as soon as its config appears', async () => {
+    missing = 'UNRAID_API_URL';
+    await fire(5, brain({}));
+    const waiting = sent[sent.length - 1];
+    expect(waiting.ts).toBe(at(5 + AGENTS[AGENT].maxDelayMin).getTime());
+
+    // Still missing: the heartbeat leaves the long wake alone.
+    await runMonitorWake({ key: MONITOR_HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), monitors, now: () => at(30) });
+    expect(sent[sent.length - 1]).toBe(waiting);
+
+    // Config added (env set, container recreated): look within minutes, not hours.
+    missing = null;
+    await runMonitorWake({ key: MONITOR_HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), monitors, now: () => at(60) });
+    expect(sent[sent.length - 1].ts).toBe(at(60 + AGENTS[AGENT].senseMinDelayMin).getTime());
+    expect(await fire(65, brain({}))).toBe('quiet');
+    expect(readStore().monitors[AGENT]?.notConfigured).toBeUndefined();
+  });
+
   it("records a sense error as \"couldn't check\" without alerting", async () => {
     senseError = new Error('Unraid API 502');
     expect(await fire(5, brain({}))).toBe('sense-error');

@@ -263,15 +263,22 @@ async function postMonitorAlert(agent: AgentId, title: string, description: stri
 /** Overdue by more than this → the wake was lost; re-arm it. */
 const LOST_WAKE_MS = 15 * 60_000;
 
-/** Every 30 min from cron: make sure every monitor has a pending wake. No LLM. */
+/**
+ * Every 30 min from cron: make sure every monitor has a pending wake, and wake
+ * one that was waiting for config as soon as its config shows up (otherwise it
+ * would sleep until its long "waiting for config" wake). No LLM.
+ */
 export async function monitorHeartbeat(monitors: Partial<Record<AgentId, MonitorDef>>, now = new Date()): Promise<void> {
   const store = readStore();
   for (const agent of MONITOR_IDS) {
-    if (!monitors[agent] || isPaused(agent)) continue;
+    const def = monitors[agent];
+    if (!def || isPaused(agent)) continue;
     const pending = store.wakes[monitorKey(agent)];
-    if (!pending || now.getTime() - new Date(pending.at).getTime() > LOST_WAKE_MS) {
-      agentLog('monitor.armed', { agent, reason: pending ? 'lost wake' : 'no wake' });
-      await scheduleSenseCheck(agent, monitorKey(agent), { delayMinutes: 0, reason: 'first look' }, now);
+    const nowConfigured = !!store.monitors[agent]?.notConfigured && def.missingConfig() === null;
+    if (!pending || nowConfigured || now.getTime() - new Date(pending.at).getTime() > LOST_WAKE_MS) {
+      const reason = nowConfigured ? 'config added' : pending ? 'lost wake' : 'no wake';
+      agentLog('monitor.armed', { agent, reason });
+      await scheduleSenseCheck(agent, monitorKey(agent), { delayMinutes: 0, reason: nowConfigured ? 'config added' : 'first look' }, now);
     }
   }
   refreshPresence();
