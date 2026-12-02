@@ -12,7 +12,10 @@
 services:
   inngest:
     container_name: mastra-inngest
-    image: inngest/inngest:latest
+    # Pinned: Inngest server releases drop support for older SDKs
+    # (1.53 rejects our inngest v3 SDK with sdk_version_denied). Bump this
+    # together with the `inngest` package version.
+    image: inngest/inngest:v1.17.5
     command:
       - "inngest"
       - "dev"
