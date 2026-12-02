@@ -1,7 +1,7 @@
 # Design: event-driven agents ("cheap senses, expensive brain")
 
-Status: **step 1 built** (plumbing + post-update watchdog, see
-[architecture](architecture.md#flow-5-post-update-watchdog-event-driven)). Steps 2–4 are proposals.
+Status: **all six agents built** (step 1: watchdog, 2026-12-02; steps 2–4: the five
+monitors, 2026-12-02). See [architecture](architecture.md#flow-6-monitor-agents-event-driven).
 Written 2026-12-02.
 
 Decisions taken (2026-12-02): $1/day global budget; agents post in the existing
@@ -18,6 +18,21 @@ How step 1 differs from the sketch below:
   LLM step per wake.
 - Not built yet: the hourly spend-rate alarm (the daily cap and the per-agent
   and per-watch caps are), and rollback buttons (the watchdog only reports).
+
+How steps 2–4 differ from the sketch below:
+- The five monitors share one generic runner and one Inngest workflow; each
+  agent is just its senses and rules (`src/autonomy/monitors/*.ts`).
+- Tower sentinel: the Unraid API has no SMART attributes, only pass/fail, so
+  disk health comes from Unraid's disk status, I/O error counts, temperatures,
+  parity history and Unraid's own notifications (which include SMART warnings).
+- Media doctor polls Radarr / Sonarr / Jellyfin instead of taking webhooks:
+  nothing new to expose.
+- Network watcher covers UniFi devices and new clients. Protect events and
+  IPS alerts aren't in the integration API; not built.
+- Backup verifier reads the dated `ab_*` folders through the Unraid API (they
+  sit at the top of the pool on Tower); it can see dates, not sizes.
+- HA experiment learns what's already broken on its first run and only reports
+  what breaks afterwards.
 
 ## Problem
 

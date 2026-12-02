@@ -56,6 +56,11 @@ const commands = clearGlobal ? [] : [
         choices: [
           { name: 'all', value: 'all' },
           { name: 'post-update-watchdog', value: 'post-update-watchdog' },
+          { name: 'tower-sentinel', value: 'tower-sentinel' },
+          { name: 'media-doctor', value: 'media-doctor' },
+          { name: 'network-watcher', value: 'network-watcher' },
+          { name: 'backup-verifier', value: 'backup-verifier' },
+          { name: 'ha-experiment', value: 'ha-experiment' },
         ],
       },
     ],

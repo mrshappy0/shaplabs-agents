@@ -35,6 +35,10 @@ export function checkLlmBudget(agent: AgentId, now = new Date()): BudgetCheck {
   if (spent >= dailyBudgetUsd()) {
     return { ok: false, reason: `daily budget of $${dailyBudgetUsd().toFixed(2)} used`, llmWakesLeft: left };
   }
+  const own = AGENTS[agent].budgetUsdPerDay;
+  if (own !== undefined && state.today.spendUsd >= own) {
+    return { ok: false, reason: `its own budget of $${own.toFixed(2)} used`, llmWakesLeft: left };
+  }
   if (left === 0) return { ok: false, reason: `used all ${AGENTS[agent].llmWakesPerDay} LLM wakes today`, llmWakesLeft: 0 };
   return { ok: true, llmWakesLeft: left };
 }

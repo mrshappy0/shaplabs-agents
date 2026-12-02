@@ -43,6 +43,14 @@ dockerApplyUpdatesWorkflow ──(each container on a new image)──▶ post-u
       problem + budget left → watchdogAgent (gpt-5-mini, no tools): recovered / keep-watching / regression
       keep-watching → scheduleNextCheck (clamped, one pending wake per container) → next event
     Inngest cron (every 30 min) ──▶ same workflow, heartbeat: re-arm lost wakes, close watches > 24 h
+
+Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, HA experiment)
+    Inngest event workflow.monitor-agents-workflow (key "<agent>:main", future ts) ──▶ monitorAgentsWorkflow
+      senses: each agent's APIs → findings with stable ids (no LLM)
+      nothing new → next routine check (15 min – 6 h, per agent)
+      new findings + budget → monitorAgent (gpt-5-mini, no tools): alert or let go, optional next-check
+      otherwise → rules post the alert
+    Inngest cron (every 30 min) ──▶ same workflow, heartbeat: arm any monitor without a pending wake
 ```
 
 ## Request flows
@@ -116,6 +124,26 @@ to `logs/agent-runs.log`. One Discord message, edited by code, shows what is
 being watched, the next look and today's spend; `/agents` shows the same, and
 approvers can `/agents pause` / `resume`.
 
+### Flow 6: Monitor agents (event-driven)
+
+Five agents share one runner (`src/autonomy/monitor.ts`) and one workflow
+(`monitor-agents-workflow`). Each has its own senses in `src/autonomy/monitors/`:
+
+| Agent | Reads | Every | LLM |
+|---|---|---|---|
+| Tower sentinel | Unraid API: array, disks, parity history, notifications, UPS | 15 min | 10/day |
+| Media pipeline doctor | Radarr / Sonarr health + queue, Jellyfin activity log | 30 min | 6/day |
+| Network watcher | UniFi integration API: devices, clients | 15 min | 6/day |
+| Backup verifier | Unraid API: dated `ab_*` backup folders | 6 h | none |
+| HA experiment | Home Assistant REST: states | 60 min | 3/day, $0.10/day |
+
+A wake senses, then compares the findings with what was already reported (a
+finding is reported once a day at most; one that clears and comes back is new).
+Nothing new ends the wake. Something new goes to `monitorAgent` if the agent
+has a brain and budget, otherwise the rules post it. Agents without their env
+vars show as "not set up" in `/agents` and check again every few hours. All
+of them only read.
+
 ## Memory and conversation continuity
 
 The **gateway chat** path (Flow 1) is the only one that uses the LLM manager
@@ -166,6 +194,9 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/mastra/workflows/docker-cron-workflow.ts` | Inngest cron wrapper: runs the check workflow directly |
 | `src/mastra/workflows/post-update-watchdog-workflow.ts` | Inngest workflow for watchdog wakes (event + 30-min heartbeat cron), with flow control |
 | `src/mastra/agents/watchdog-agent.ts` | Watchdog brain: gpt-5-mini, no tools, verdict + next-check delay |
+| `src/mastra/workflows/monitor-agents-workflow.ts` | Inngest workflow for all monitor agents (event + 30-min heartbeat cron), with flow control |
+| `src/mastra/agents/monitor-agent.ts` | Shared monitor brain: gpt-5-mini, no tools, alert or let go |
+| `src/autonomy/monitor.ts`, `src/autonomy/monitors/` | Generic monitor runner; one file per monitor agent |
 | `src/autonomy/` | Event-driven agent plumbing: limits (`config.ts`), budgets and spend log (`budget.ts`), self-scheduling (`schedule.ts`), presence message (`presence.ts`), the watchdog (`watchdog.ts`) |
 | `src/mastra/tools/docker-tools.ts` | All Unraid/registry/GitHub tool definitions |
 | `src/utils/discord-tools.ts` | Discord embed builders for update and apply reports |
