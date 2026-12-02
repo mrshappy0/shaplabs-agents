@@ -54,7 +54,10 @@ function fmt(v: Field): string {
  */
 export function appendLogLine(path: string, prefix: string, event: string, fields: Record<string, Field> = {}): void {
   const at = new Date().toISOString();
-  const pairs = Object.entries(fields).filter(([, v]) => v !== undefined && v !== null && v !== '');
+  // `at` and `event` belong to the line itself; a field with either name must not overwrite them.
+  const pairs = Object.entries(fields).filter(
+    ([k, v]) => k !== 'at' && k !== 'event' && v !== undefined && v !== null && v !== '',
+  );
   try {
     console.log(`[${prefix}] ${event} ${pairs.map(([k, v]) => `${k}=${fmt(v)}`).join(' ')}`.trimEnd());
   } catch {
