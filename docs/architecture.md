@@ -111,7 +111,9 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | Concern | How it's handled |
 |---|---|
 | Discord interaction authenticity | Ed25519 signature verified on every POST to `/discord` using `DISCORD_PUBLIC_KEY` |
-| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>` `/discord` and `/inngest` are custom routes outside `/api` (Mastra reserves `/api/*` for its built-in routes) and are public: Discord requests are signature-verified, and Inngest is only reachable on the internal Docker network. Studio is served at `/studio` (public SPA, but API calls still need the token). |
+| Public exposure | Tailscale Funnel publishes **only `/discord`** (`--set-path=/discord`). `/api`, `/studio` and `/inngest` are reachable on the LAN/tailnet only. Never funnel `/` — that would put the whole server on the internet. |
+| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>`. `/discord` and `/inngest` are custom routes outside `/api` (Mastra reserves `/api/*` for its built-in routes) and skip JWT: Discord requests are signature-verified. Studio is served at `/studio` (the page is static; its API calls still need the token). |
+| Inngest endpoint | The Inngest client runs in dev mode without a signing key, so `/inngest` can't tell who is calling. It isn't funneled, and `internalOnly()` (`src/server/internal-only.ts`) answers 404 to any request that came through a proxy (Tailscale, Traefik, Cloudflare), so the sidecar's direct Docker-network calls are the only ones served. |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
 | Discord pending state | `discord-pending.json` stored locally; entries expire after 24h; `runId` is a timestamp-based opaque ID |

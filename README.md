@@ -136,7 +136,7 @@ A `Dockerfile` and `docker-compose.yml` are included. Inngest runs as a sidecar 
 2. Add the stack in Unraid → Compose Manager (paste `docker-compose.yml`, without `override.yml`)
 3. Put your secrets in `/mnt/user/appdata/mastra-app/secrets.env` (root-only, `chmod 600`). Keep them off the flash drive. See [docs/setup.md](docs/setup.md#running-on-unraid-docker-compose).
 4. Start the stack
-5. Enable Tailscale Funnel on Unraid: `tailscale funnel --bg --https=8443 4111`
+5. Enable Tailscale Funnel on Unraid: `tailscale funnel --bg --https=8443 --set-path=/discord http://127.0.0.1:4111/discord` (only `/discord` is public)
 6. Set the Discord **Interactions Endpoint URL** to `https://<unraid-tailscale-hostname>:8443/discord`
 
 See [docs/setup.md](docs/setup.md#running-on-unraid-docker-compose) for the full guide.

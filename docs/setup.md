@@ -136,20 +136,22 @@ Discord will send a verification ping — the server must be running for this to
 
 ## 3. Tailscale Funnel
 
-Tailscale Funnel exposes your local Mastra server to the public internet so Discord can POST interaction events to it. This replaces a traditional reverse proxy or cloud deployment for development.
+Tailscale Funnel exposes the `/discord` route to the public internet so Discord can POST interaction events (slash commands, button clicks) to it. Nothing else needs to be public: chat uses the outbound Discord Gateway, Inngest calls Mastra directly, and Studio is for you on your LAN or tailnet.
+
+**Funnel only `/discord`, never the whole port.** Funneling `/` would put Studio, `/api` and `/inngest` on the internet.
 
 ```bash
-# Expose Mastra (port 4111) via Funnel (foreground — dev)
-tailscale funnel 4111
+# Expose only /discord (foreground — dev)
+tailscale funnel --set-path=/discord http://127.0.0.1:4111/discord
 
-# Persistent background service (production / Unraid)
-tailscale funnel --bg 4111
+# Persistent background service
+tailscale funnel --bg --set-path=/discord http://127.0.0.1:4111/discord
 
 # To stop
-tailscale funnel --bg off 4111
+tailscale funnel --set-path=/discord off
 ```
 
-This gives you a stable public HTTPS URL like `https://<machine-name>.<tailnet>.ts.net`. Use that as your Discord Interactions Endpoint URL.
+This gives you a stable public HTTPS URL like `https://<machine-name>.<tailnet>.ts.net/discord`. Use that as your Discord Interactions Endpoint URL.
 
 To check the status:
 
@@ -195,7 +197,7 @@ npx inngest-cli@latest dev -u http://localhost:4111/inngest
 pnpm dev
 
 # Terminal 3 — Tailscale Funnel (for Discord interactions)
-tailscale funnel 4111
+tailscale funnel --set-path=/discord http://127.0.0.1:4111/discord
 ```
 
 Once all three are up:
@@ -330,11 +332,14 @@ Don't keep secrets in the Compose Manager project directory on the flash drive (
 **6. Enable Tailscale Funnel** on the Unraid host (run once; persists across reboots):
 
 ```bash
-# Note: port 443 is occupied by the Unraid WebGUI, so use 8443
-tailscale funnel --bg --https=8443 4111
+# Note: port 443 is occupied by the Unraid WebGUI, so use 8443.
+# Only /discord is published; the rest of Mastra stays on the LAN/tailnet.
+tailscale funnel --bg --https=8443 --set-path=/discord http://127.0.0.1:4111/discord
 ```
 
-This gives you a stable public URL like `https://<unraid-hostname>.<tailnet>.ts.net:8443`.
+This gives you a stable public URL like `https://<unraid-hostname>.<tailnet>.ts.net:8443/discord`.
+
+Check it with `tailscale funnel status`: the only line should be `/discord proxy http://127.0.0.1:4111/discord`. If you see a `/` line, remove it with `tailscale funnel --https=8443 --set-path=/ off`.
 
 **7. Set the Discord Interactions Endpoint URL:**
 

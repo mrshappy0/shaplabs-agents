@@ -39,7 +39,7 @@ npx inngest-cli@latest dev -u http://localhost:4111/inngest
 pnpm dev
 
 # Terminal 3 — Tailscale Funnel (exposes /discord to Discord's servers)
-tailscale funnel 4111
+tailscale funnel --set-path=/discord http://127.0.0.1:4111/discord
 ```
 
 Mastra Studio: [http://localhost:4111](http://localhost:4111)
