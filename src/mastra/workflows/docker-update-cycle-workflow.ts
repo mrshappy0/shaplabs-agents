@@ -939,8 +939,8 @@ const notifyDiscordStep = createStep({
   inputSchema: dockerReportSchema,
   outputSchema: dockerReportSchema,
   execute: async ({ inputData, getInitData }) => {
-    const { notify = 'always' } = (getInitData() ?? {}) as { notify?: NotifyMode };
-    await notifyUpdateReport(inputData, notify);
+    const { notify = 'always' } = (getInitData() ?? {}) as { notify?: NotifyMode | 'never' };
+    if (notify !== 'never') await notifyUpdateReport(inputData, notify);
     return inputData;
   },
 });
@@ -963,9 +963,12 @@ export const dockerUpdateCycleWorkflow = createWorkflow({
       .optional()
       .describe('Start dockerApplyUpdatesWorkflow for safe updates. Defaults to true; pass false for a report-only check.'),
     notify: z
-      .enum(['always', 'actionable'])
+      .enum(['always', 'actionable', 'never'])
       .optional()
-      .describe('"always" (default) posts every report; "actionable" posts only when there is something new to do.'),
+      .describe(
+        '"always" (default) posts every report; "actionable" posts only when there is something new to do; ' +
+          '"never" posts nothing (chat checks, where the agent replies itself).',
+      ),
   }),
   outputSchema: dockerReportSchema,
 })
