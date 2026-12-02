@@ -2,9 +2,10 @@
  * Tool integration tests — real tool code, HTTP mocked at the fetch boundary.
  */
 import { noopObserve } from '@mastra/core/tools';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   checkRegistryUpdates,
+  takeRegistryStats,
   listDockerContainers,
   updateDockerContainer,
   resetRegistryState,
@@ -351,5 +352,32 @@ describe('checkRegistryUpdates: version of the new image', () => {
     expect(results.find((r) => r.image.endsWith('radarr'))!.remoteVersion).toBe('7.0.3.10918');
     expect(results.find((r) => r.image.endsWith('sonarr'))!.remoteVersion).toBeNull();
     expect(calls.filter((c) => c.url.includes('/blobs/'))).toHaveLength(1);
+  });
+});
+
+describe('checkRegistryUpdates: rate limits are logged and named correctly', () => {
+  beforeEach(() => resetRegistryState());
+
+  it('says which registry limited us, without the Docker Hub hint for ghcr, and logs the details', async () => {
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    mockFetch([
+      { match: /ghcr\.io\/token/, respond: () => json({ token: 't' }) },
+      {
+        match: /ghcr\.io\/v2\//,
+        respond: () => new Response('{}', { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after': '30' } }),
+      },
+    ]);
+
+    const { results } = (await checkRegistryUpdates.execute!(
+      { containers: [{ image: 'ghcr.io/immich-app/postgres', tag: '16', localImageId: 'sha256:a' }] },
+      ctx,
+    )) as CheckRegistryUpdatesOutput;
+
+    expect(results[0].error).toContain("GitHub's registry (ghcr.io) rate limit reached (HTTP 429)");
+    expect(results[0].error).not.toContain('DOCKERHUB');
+    const logged = out.mock.calls.map((c) => String(c[0])).find((l) => l.includes('registry.rate-limited'))!;
+    expect(logged).toContain('registry=ghcr.io');
+    expect(logged).toContain('retryAfterS=30');
+    expect(takeRegistryStats()['ghcr.io']).toMatch(/rate-limited/);
   });
 });

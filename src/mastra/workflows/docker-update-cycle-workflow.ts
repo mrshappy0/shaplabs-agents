@@ -23,12 +23,14 @@ import {
   checkUpstreamCompose,
   searchGithubRepos,
   resolveVersionFromDigest,
+  takeRegistryStats,
   FLOATING_TAGS,
   type CheckRegistryUpdatesOutput,
   type ResolveVersionOutput,
 } from '../tools/docker-tools';
 import { notifyUpdateReport, type NotifyMode } from '../../utils/discord-tools';
 import { appCheckCovers, runAppChecks } from '../../utils/app-checks';
+import { updateLog } from '../../utils/update-log';
 import {
   PRERELEASE_MARK,
   changelogBetween,
@@ -200,7 +202,10 @@ const listContainersStep = createStep({
     totalCount: z.number(),
     error: z.string().optional(),
   }),
-  execute: async ({ inputData }) => {
+  execute: async ({ inputData, getInitData }) => {
+    const init = (getInitData() ?? {}) as { autoApply?: boolean; notify?: string };
+    takeRegistryStats(); // start this check's registry counts from zero
+    updateLog('check.start', { autoApply: init.autoApply ?? true, notify: init.notify ?? 'always' });
     // Tools are called with an empty context — they use env vars, not requestContext.
     type Output = { containers: z.infer<typeof containerSchema>[]; totalCount: number; error?: string };
     const result = (await listDockerContainers.execute!(
@@ -927,6 +932,18 @@ const classifyUpdatesStep = createStep({
       };
 
       const concerns = llm?.concerns ?? [];
+      updateLog('check.decision', {
+        container: c.name,
+        current: currentVersion,
+        target: latestVersion,
+        bucket:
+          cls.bucket === 'skip'
+            ? 'skip'
+            : cls.bucket === 'reviewFirst' || app.reasons.length > 0 || concerns.length > 0
+              ? 'review'
+              : 'safe',
+        why: [...cls.reasons, ...app.reasons, ...concerns].join(' | ').slice(0, 300),
+      });
       if (cls.bucket === 'skip') {
         report.skip.push({ containerName: c.name, latestVersion, reason: cls.reasons.join(' ') });
       } else if (cls.bucket === 'reviewFirst' || app.reasons.length > 0 || concerns.length > 0) {
@@ -1032,9 +1049,18 @@ const notifyDiscordStep = createStep({
   outputSchema: dockerReportSchema,
   execute: async ({ inputData, getInitData }) => {
     const { notify = 'always' } = (getInitData() ?? {}) as { notify?: NotifyMode | 'never' };
+    updateLog('check.done', {
+      headline: inputData.summary.headline,
+      safe: inputData.safeToUpdate.map((c) => c.containerName),
+      review: inputData.reviewFirst.map((c) => c.containerName),
+      skip: inputData.skip.map((c) => c.containerName),
+      registryErrors: inputData.registryErrors.map((e) => `${e.containerName}: ${e.error}`),
+      ...Object.fromEntries(Object.entries(takeRegistryStats()).map(([host, v]) => [`registry ${host}`, v])),
+    });
     if (notify === 'never') return inputData;
     try {
       const id = await notifyUpdateReport(inputData, notify);
+      updateLog('check.posted', { discordMessage: id ?? 'none (nothing new)' });
       return id ? { ...inputData, discordMessageId: id } : inputData;
     } catch (err) {
       console.error('[docker-update-cycle-workflow] posting the report to Discord failed:', err);
