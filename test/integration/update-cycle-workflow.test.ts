@@ -137,3 +137,109 @@ describe('dockerUpdateCycleWorkflow classification', () => {
     expect(report.safeToUpdate[0].changesSummary).toContain('https://github.com/Radarr/Radarr/releases');
   });
 });
+
+/**
+ * The 2026-12-02 queue on Tower, as it really was:
+ *   radarr   7.0.3.10918 → image rebuilt at the same version; GitHub's newest release is a 7.1 pre-release.
+ *   sonarr   4.0.19.2990 → 4.0.20.3014; GitHub's newest releases are all v5 pre-releases.
+ *   prowlarr 3.0.2.5780 → image has no version label; GitHub has 3.1.0 stable (and an older beta).
+ */
+describe('dockerUpdateCycleWorkflow: what is actually being installed', () => {
+  const pre = (tag: string, body: string) => ({ ...release(tag, body), prerelease: true });
+
+  function queueRoutes() {
+    const imageVersion: Record<string, string | undefined> = {
+      'hotio/radarr': '7.0.3.10918',
+      'hotio/sonarr': '4.0.20.3014',
+    };
+    return [
+      {
+        match: UNRAID,
+        respond: () =>
+          unraidContainersResponse([
+            {
+              id: 'r1',
+              name: 'radarr',
+              image: 'ghcr.io/hotio/radarr:latest',
+              imageId: 'sha256:old',
+              labels: { 'org.opencontainers.image.version': '7.0.3.10918', 'org.opencontainers.image.source': 'https://github.com/Radarr/Radarr' },
+            },
+            {
+              id: 's1',
+              name: 'sonarr',
+              image: 'ghcr.io/hotio/sonarr:latest',
+              imageId: 'sha256:old',
+              labels: { 'org.opencontainers.image.version': '4.0.19.2990', 'org.opencontainers.image.source': 'https://github.com/Sonarr/Sonarr' },
+            },
+            {
+              id: 'p1',
+              name: 'prowlarr',
+              image: 'ghcr.io/bitlessbyte/prowlarr:latest',
+              imageId: 'sha256:old',
+              labels: { 'org.opencontainers.image.version': '3.0.2.5780', 'org.opencontainers.image.source': 'https://github.com/Prowlarr/Prowlarr' },
+            },
+          ]),
+      },
+      ...registryRoutes('sha256:new'),
+      {
+        match: /\/v2\/.+\/blobs\//,
+        respond: (call: { url: string }) => {
+          const repo = Object.keys(imageVersion).find((r) => call.url.includes(`/v2/${r}/`));
+          const v = repo ? imageVersion[repo] : undefined;
+          return json({ config: { Labels: v ? { 'org.opencontainers.image.version': v } : {} } });
+        },
+      },
+      {
+        match: 'https://api.github.com/repos/Radarr/Radarr/releases',
+        respond: () =>
+          json([pre('v7.1.0.10948', '- BREAKING: new database layout'), release('v7.0.3.10918', '- Fixed a crash')]),
+      },
+      {
+        match: 'https://api.github.com/repos/Sonarr/Sonarr/releases',
+        respond: () => json([pre('v5.0.0.3041', '- BREAKING: .NET 8, migration required'), pre('v5.0.0.2997', '- v5 beta')]),
+      },
+      {
+        match: 'https://api.github.com/repos/Prowlarr/Prowlarr/releases',
+        respond: () =>
+          json([
+            release('v3.1.0.5799', '- New indexers'),
+            release('v3.0.2.5780', '- Older fix'),
+            pre('v3.0.0.5737', '- BREAKING: old beta'),
+          ]),
+      },
+      { match: 'https://api.github.com/search/repositories', respond: () => json({ items: [] }) },
+      { method: 'POST', match: /discord\.com/, respond: () => json({ id: 'm' }) },
+    ];
+  }
+
+  it('reports the image version, ignores pre-release notes, and calls a same-version rebuild a rebuild', async () => {
+    mockFetch(queueRoutes());
+    const generate = vi.spyOn(dockerClassifierAgent, 'generate').mockResolvedValue({
+      object: { items: [{ containerName: 'prowlarr', changesSummary: 'Adds new indexers.', concerns: [] }] },
+    } as never);
+
+    const report = await runCheck();
+
+    expect(names(report.reviewFirst)).toEqual([]);
+    expect(names(report.safeToUpdate)).toEqual(['prowlarr', 'radarr', 'sonarr']);
+    const byName = Object.fromEntries(report.safeToUpdate.map((c) => [c.containerName, c]));
+
+    expect(byName.radarr).toMatchObject({
+      currentVersion: '7.0.3.10918',
+      latestVersion: '7.0.3.10918',
+      changesSummary: 'Image rebuilt; the app stays at 7.0.3.10918.',
+    });
+    expect(byName.sonarr).toMatchObject({ currentVersion: '4.0.19.2990', latestVersion: '4.0.20.3014' });
+    expect(byName.sonarr.changesSummary).toContain('No release notes found for 4.0.19.2990 → 4.0.20.3014');
+    expect(byName.prowlarr).toMatchObject({ latestVersion: '3.1.0.5799', changesSummary: 'Adds new indexers.' });
+
+    // The LLM sees only prowlarr's 3.1.0 notes: no rebuilds, no pre-releases.
+    expect(generate).toHaveBeenCalledTimes(1);
+    const prompt = String(generate.mock.calls[0][0]);
+    expect(prompt).toContain('New indexers');
+    expect(prompt).not.toContain('Older fix');
+    expect(prompt).not.toContain('BREAKING');
+    expect(prompt).not.toContain('"radarr"');
+    expect(prompt).not.toContain('"sonarr"');
+  });
+});

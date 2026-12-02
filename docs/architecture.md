@@ -62,6 +62,7 @@ Inngest cron (daily 18:00 UTC)
    - **Step 2**: Checks each against its Docker registry for a digest change
    - **Step 3**: Merges results — splits into: needs update, digest-pinned, up-to-date, errors
    - **Step 4**: Fetches GitHub release notes for containers that have updates
+     - The target version is the new image's own `org.opencontainers.image.version` label (read from its config blob, which isn't a counted Docker Hub pull), falling back to GitHub's latest stable release. Only stable release notes between the running and target versions reach the rules and the LLM. A same-version image is reported as a rebuild.
    - **Step 5**: fixed rules classify each update (pre-release → skip; major or 0.x minor bump, database image, explicit breaking-change notes or `DOCKER_UPDATE_REVIEW_ALWAYS` → reviewFirst; containers without an Unraid template → skip; otherwise safe). `dockerClassifierAgent` only writes changelog summaries and may flag concerns, which escalate safe → reviewFirst. Counts and headline are computed in code.
 6. The workflow auto-applies `safeToUpdate` containers via `dockerApplyUpdatesWorkflow`
 7. Posts results embed to Discord; if `reviewFirst` containers exist, posts approval buttons and saves state to `discord-pending.json`

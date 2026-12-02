@@ -54,6 +54,23 @@ export type ResolveVersionOutput = {
 // Tool: List Docker Containers (live from Unraid API)
 // ---------------------------------------------------------------------------
 
+/**
+ * The app version an image declares in its labels, or null.
+ * Used for both the running container and the new image in the registry.
+ */
+export function versionFromLabels(labels: Record<string, string> | null | undefined): string | null {
+  const l = labels ?? {};
+  const raw =
+    l['org.opencontainers.image.version'] ||
+    // linuxserver images use build_version: "Linuxserver.io version:- X.Y.Z-lsNNN ..."
+    l['build_version']?.match(/version:-\s*([^\s]+)/)?.[1] ||
+    null;
+  // Reject Ubuntu/Debian-style release names (e.g. "24.04", "22.04") that
+  // leak through from base image labels; they are not the app version.
+  if (raw !== null && /^\d{2}\.\d{2}$/.test(raw)) return null;
+  return raw;
+}
+
 export const listDockerContainers = createTool({
   id: 'list-docker-containers',
   description:
@@ -202,16 +219,7 @@ export const listDockerContainers = createTool({
 
           // Extract running version from OCI labels
           const labels = c.labels ?? {};
-          const rawVersion =
-            labels['org.opencontainers.image.version'] ||
-            // linuxserver images use build_version: "Linuxserver.io version:- X.Y.Z-lsNNN ..."
-            (labels['build_version']?.match(/version:-\s*([^\s]+)/)?.[1]) ||
-            null;
-
-          // Reject Ubuntu/Debian-style release names (e.g. "24.04", "22.04") that
-          // leak through from base image labels — they are not the app version.
-          const isOsVersion = rawVersion !== null && /^\d{2}\.\d{2}$/.test(rawVersion);
-          const runningVersion = isOsVersion ? null : rawVersion;
+          const runningVersion = versionFromLabels(labels);
 
           // Extract source URL from OCI labels (may point to Docker packaging repo)
           const sourceUrl = labels['org.opencontainers.image.source'] || null;
@@ -463,9 +471,44 @@ function noteRateLimit(registryUrl: string, res: Response): never {
   );
 }
 
+/** `${registryUrl}/${repo}@${configDigest}` → the app version in that image's labels (null = none). */
+const imageVersionCache = new Map<string, string | null>();
+
+/**
+ * Read the app version the new image declares, from its config blob.
+ * Blob downloads don't count as Docker Hub pulls (only manifest GETs do).
+ * Best effort: any failure returns null and the caller falls back to GitHub.
+ */
+async function getRemoteImageVersion(
+  registryUrl: string,
+  repo: string,
+  configDigest: string,
+  token: string,
+): Promise<string | null> {
+  const key = `${registryUrl}/${repo}@${configDigest}`;
+  if (imageVersionCache.has(key)) return imageVersionCache.get(key)!;
+  try {
+    const res = await fetch(`${registryUrl}/v2/${repo}/blobs/${configDigest}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { config?: { Labels?: Record<string, string> | null } };
+    const version = versionFromLabels(body.config?.Labels);
+    if (imageVersionCache.size >= CONFIG_CACHE_MAX) {
+      const oldest = imageVersionCache.keys().next().value;
+      if (oldest !== undefined) imageVersionCache.delete(oldest);
+    }
+    imageVersionCache.set(key, version);
+    return version;
+  } catch {
+    return null;
+  }
+}
+
 /** Test hook: forget cached digests and any Docker Hub cool-down. */
 export function resetRegistryState(): void {
   configDigestCache.clear();
+  imageVersionCache.clear();
   dockerHubBlockedUntil = 0;
 }
 
@@ -584,6 +627,7 @@ export const checkRegistryUpdates = createTool({
         updateAvailable: z.boolean(),
         localDigest: z.string(),
         remoteDigest: z.string().optional(),
+        remoteVersion: z.string().nullable().optional().describe("App version declared by the new image's labels, when it has one"),
         error: z.string().optional(),
       }),
     ),
@@ -611,13 +655,19 @@ export const checkRegistryUpdates = createTool({
           const { registryUrl, tokenUrl, repo } = parseRegistry(image);
           const token = await getRegistryToken(tokenUrl);
           const remoteDigest = await getRemoteConfigDigest(registryUrl, repo, tag, token);
+          const updateAvailable = remoteDigest !== localImageId;
+          // Only for updates: the version that will actually be installed.
+          const remoteVersion = updateAvailable
+            ? await getRemoteImageVersion(registryUrl, repo, remoteDigest, token)
+            : null;
 
           return {
             image,
             tag,
-            updateAvailable: remoteDigest !== localImageId,
+            updateAvailable,
             localDigest: localImageId,
             remoteDigest,
+            remoteVersion,
           };
         } catch (error) {
           return {

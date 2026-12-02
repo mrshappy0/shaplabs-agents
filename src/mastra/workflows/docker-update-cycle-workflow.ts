@@ -28,7 +28,16 @@ import {
   type ResolveVersionOutput,
 } from '../tools/docker-tools';
 import { notifyUpdateReport, type NotifyMode } from '../../utils/discord-tools';
-import { classifyUpdate, headline, normalizeVersion, reviewAlwaysFromEnv } from '../../utils/update-rules';
+import {
+  PRERELEASE_MARK,
+  changelogBetween,
+  classifyUpdate,
+  compareVersions,
+  headline,
+  isPrerelease,
+  normalizeVersion,
+  reviewAlwaysFromEnv,
+} from '../../utils/update-rules';
 
 // Minimal execution context for calling a tool's `execute` directly from a
 // workflow step. These tools read env vars + their input, not the context;
@@ -106,6 +115,8 @@ const containerSchema = z.object({
   status: z.string(),
   sourceUrl: z.string().nullable(),
   templatePath: z.string().nullable(),
+  /** App version declared by the new image's labels (set once an update is found). */
+  remoteVersion: z.string().nullable().optional(),
 });
 
 type Container = z.infer<typeof containerSchema>;
@@ -116,6 +127,7 @@ const registryResultSchema = z.object({
   updateAvailable: z.boolean(),
   localDigest: z.string(),
   remoteDigest: z.string().optional(),
+  remoteVersion: z.string().nullable().optional(),
   error: z.string().optional(),
 });
 
@@ -311,7 +323,7 @@ const mergeAndSplitStep = createStep({
       }
 
       if (result.updateAvailable) {
-        needsUpdate.push({ ...container, remoteDigest: result.remoteDigest ?? '' });
+        needsUpdate.push({ ...container, remoteDigest: result.remoteDigest ?? '', remoteVersion: result.remoteVersion ?? null });
       } else {
         upToDate.push(container.name);
       }
@@ -453,7 +465,7 @@ const fetchChangelogsStep = createStep({
           if (!repoChangelogs.has(repoKey)) {
             const [owner, repo] = repoKey.split('/');
             const ghResult = (await checkGithubReleases.execute!(
-              { owner, repo, count: 5 },
+              { owner, repo, count: 10 },
               toolCtx,
             )) as GitHubOutput;
             if (ghResult.error) {
@@ -462,8 +474,13 @@ const fetchChangelogsStep = createStep({
               const latest = ghResult.releases.find((r) => !r.isPreRelease && !r.isDraft);
               repoChangelogs.set(repoKey, {
                 latestVersion: latest?.tagName ?? '',
+                // Pre-releases are marked so the classify step can leave them out.
                 changelog: ghResult.releases
-                  .map((r) => `## ${r.tagName} (${r.publishedAt.slice(0, 10)})\n${r.body}`)
+                  .filter((r) => !r.isDraft)
+                  .map(
+                    (r) =>
+                      `## ${r.tagName} (${r.publishedAt.slice(0, 10)})${r.isPreRelease ? ` ${PRERELEASE_MARK}` : ''}\n${r.body}`,
+                  )
                   .join('\n\n'),
               });
             }
@@ -513,12 +530,14 @@ const fetchChangelogsStep = createStep({
           const sourceRepo = parseGithubOwnerRepo(container.sourceUrl);
           if (sourceRepo) {
             const cached = await fetchForRepo(sourceRepo);
-            if (!cached.error && cached.latestVersion) {
+            // A repo whose recent releases are all pre-releases (Sonarr during
+            // its v5 beta) is still the right repo; it just has no stable latest.
+            if (!cached.error && (cached.latestVersion || cached.changelog)) {
               return {
                 ...container,
                 githubRepo: sourceRepo,
                 changelog: cached.changelog,
-                latestVersion: cached.latestVersion,
+                latestVersion: cached.latestVersion || undefined,
               };
             }
             // sourceUrl led somewhere valid but had no releases — fall through to search
@@ -792,8 +811,18 @@ const classifyUpdatesStep = createStep({
 
     // ── 1. Rules ──
     const decided = needsUpdateWithChangelogs.map((c) => {
+      // What will be installed: the new image's own version label beats
+      // GitHub's latest release (which can run ahead of, or behind, the image).
+      const target = c.remoteVersion ?? c.latestVersion ?? null;
       const currentVersion = normalizeVersion(c.runningVersion) ?? c.tag;
-      const latestVersion = normalizeVersion(c.latestVersion) ?? c.tag;
+      const latestVersion = normalizeVersion(target) ?? c.tag;
+      // Same app version, new image: a base-image / packaging rebuild.
+      const rebuild = compareVersions(c.runningVersion, target) === 0;
+      // Only the release notes for what is actually being installed.
+      const changelog =
+        rebuild || !c.changelog
+          ? undefined
+          : changelogBetween(c.changelog, c.runningVersion, target, isPrerelease(c.tag)) || undefined;
       const cls =
         c.templatePath === null
           ? {
@@ -805,35 +834,42 @@ const classifyUpdatesStep = createStep({
               image: c.image,
               tag: c.tag,
               currentVersion: c.runningVersion,
-              latestVersion: c.latestVersion ?? null,
-              changelog: c.changelog,
+              latestVersion: target,
+              changelog,
               reviewAlways,
             });
-      return { c, currentVersion, latestVersion, cls };
+      return { c, currentVersion, latestVersion, cls, rebuild, changelog };
     });
 
     // ── 2. LLM summaries (optional) ──
     const summaries = await summarizeChangelogs(
       mastraInstance,
       decided
-        .filter((d) => d.cls.bucket !== 'skip' && d.c.changelog)
+        .filter((d) => d.cls.bucket !== 'skip' && d.changelog)
         .map((d) => ({
           containerName: d.c.name,
           currentVersion: d.currentVersion,
           latestVersion: d.latestVersion,
           githubRepo: d.c.githubRepo,
-          changelog: d.c.changelog!,
+          changelog: d.changelog!,
         })),
     );
 
     // ── 3. Merge ──
-    for (const { c, currentVersion, latestVersion, cls } of decided) {
+    for (const { c, currentVersion, latestVersion, cls, rebuild, changelog } of decided) {
       const llm = summaries.get(c.name);
       const item = {
         containerName: c.name,
         currentVersion,
         latestVersion,
-        changesSummary: llm?.changesSummary ?? fallbackSummary(c),
+        changesSummary:
+          llm?.changesSummary ??
+          (rebuild
+            ? `Image rebuilt; the app stays at ${currentVersion}.`
+            : c.changelog && !changelog
+              ? `No release notes found for ${currentVersion} → ${latestVersion}` +
+                (c.githubRepo ? `; see https://github.com/${c.githubRepo}/releases.` : '.')
+              : fallbackSummary(c)),
         githubRepo: c.githubRepo,
       };
 
