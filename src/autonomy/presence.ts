@@ -11,6 +11,7 @@ import { editMessage, postMessage } from '../utils/discord-bot';
 import { AGENT_IDS, AGENTS, dailyBudgetUsd } from './config';
 import { agentLog } from './budget';
 import { agentState, globalToday, readStore, updateStore, type AgentStore } from './state';
+import { MONITOR_WORKFLOW_ID } from './config';
 
 export const PRESENCE_TIMING = { minIntervalMs: 60_000 };
 
@@ -44,11 +45,19 @@ export function renderStatus(store: AgentStore, now = new Date()): string {
     const next = Object.entries(store.wakes)
       .filter(([, w]) => w.agent === id)
       .sort(([, a], [, b]) => a.at.localeCompare(b.at))[0];
+    const limits = AGENTS[id];
+    const monitor = limits.workflowId === MONITOR_WORKFLOW_ID ? store.monitors[id] : undefined;
+    if (monitor?.notConfigured) {
+      lines.push(`**${limits.label}** ⚪ not set up (needs ${monitor.notConfigured})`);
+      continue;
+    }
+    const open = monitor ? Object.keys(monitor.seen).length : 0;
     const parts = [
-      `**${AGENTS[id].label}**${state.paused ? ' ⏸ paused' : ''}`,
-      `${state.today.llmWakes}/${AGENTS[id].llmWakesPerDay} LLM wakes today`,
-      next ? `next look ${inTime(next[1].at, now)}: ${next[1].reason}` : 'no look scheduled',
-    ];
+      `**${limits.label}**${state.paused ? ' ⏸ paused' : ''}`,
+      limits.llmWakesPerDay > 0 ? `${state.today.llmWakes}/${limits.llmWakesPerDay} LLM wakes today` : 'rules only',
+      monitor?.lastOutcome ? `last: ${monitor.lastOutcome}${open ? ` (${open} open)` : ''}` : null,
+      next ? `next look ${inTime(next[1].at, now)}` : limits.workflowId === MONITOR_WORKFLOW_ID ? 'starting soon' : 'no look scheduled',
+    ].filter(Boolean);
     lines.push(parts.join(' · '));
   }
 

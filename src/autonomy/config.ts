@@ -19,9 +19,24 @@ export interface AgentLimits {
   llmMinDelayMin: number;
   /** Longest delay anyone may ask for. */
   maxDelayMin: number;
+  /** Monitors: minutes between routine sense checks. */
+  cadenceMin?: number;
+  /** Optional spend cap for this agent alone, per UTC day (inside the global cap). */
+  budgetUsdPerDay?: number;
+  /** One line for /agents and the presence message. */
+  watches?: string;
 }
 
-export type AgentId = 'post-update-watchdog';
+export type AgentId =
+  | 'post-update-watchdog'
+  | 'tower-sentinel'
+  | 'media-doctor'
+  | 'network-watcher'
+  | 'backup-verifier'
+  | 'ha-experiment';
+
+/** Agents run by the generic monitor runner (src/autonomy/monitor.ts). */
+export const MONITOR_WORKFLOW_ID = 'monitor-agents-workflow';
 
 export const AGENTS: Record<AgentId, AgentLimits> = {
   'post-update-watchdog': {
@@ -31,10 +46,65 @@ export const AGENTS: Record<AgentId, AgentLimits> = {
     senseMinDelayMin: 5,
     llmMinDelayMin: 15,
     maxDelayMin: 6 * 60,
+    watches: 'containers for an hour after they are updated',
+  },
+  'tower-sentinel': {
+    label: 'Tower sentinel',
+    workflowId: MONITOR_WORKFLOW_ID,
+    llmWakesPerDay: 10,
+    senseMinDelayMin: 5,
+    llmMinDelayMin: 15,
+    maxDelayMin: 6 * 60,
+    cadenceMin: 15,
+    watches: 'array, disks, parity, cache fill, UPS, Unraid notifications',
+  },
+  'media-doctor': {
+    label: 'Media pipeline doctor',
+    workflowId: MONITOR_WORKFLOW_ID,
+    llmWakesPerDay: 6,
+    senseMinDelayMin: 5,
+    llmMinDelayMin: 15,
+    maxDelayMin: 6 * 60,
+    cadenceMin: 30,
+    watches: 'Radarr/Sonarr health and queue, Jellyfin errors',
+  },
+  'network-watcher': {
+    label: 'Network watcher',
+    workflowId: MONITOR_WORKFLOW_ID,
+    llmWakesPerDay: 6,
+    senseMinDelayMin: 5,
+    llmMinDelayMin: 15,
+    maxDelayMin: 6 * 60,
+    cadenceMin: 15,
+    watches: 'UniFi devices offline, new clients',
+  },
+  'backup-verifier': {
+    label: 'Backup verifier',
+    workflowId: MONITOR_WORKFLOW_ID,
+    // Rules only: the alert text is written by code.
+    llmWakesPerDay: 0,
+    senseMinDelayMin: 30,
+    llmMinDelayMin: 60,
+    maxDelayMin: 24 * 60,
+    cadenceMin: 6 * 60,
+    watches: 'appdata backups exist and are recent',
+  },
+  'ha-experiment': {
+    label: 'Home Assistant (experiment)',
+    workflowId: MONITOR_WORKFLOW_ID,
+    llmWakesPerDay: 3,
+    senseMinDelayMin: 15,
+    llmMinDelayMin: 30,
+    maxDelayMin: 12 * 60,
+    cadenceMin: 60,
+    budgetUsdPerDay: 0.1,
+    watches: 'newly unavailable entities, broken automations, low batteries, locks open at night',
   },
 };
 
 export const AGENT_IDS = Object.keys(AGENTS) as AgentId[];
+
+export const MONITOR_IDS = AGENT_IDS.filter((id) => AGENTS[id].workflowId === MONITOR_WORKFLOW_ID);
 
 export function isAgentId(id: string): id is AgentId {
   return id in AGENTS;

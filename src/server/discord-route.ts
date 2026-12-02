@@ -32,6 +32,8 @@ import { setPaused } from '../autonomy/budget';
 import { readStore } from '../autonomy/state';
 import { refreshPresence, renderStatus } from '../autonomy/presence';
 import { resumeWatches, WATCHDOG } from '../autonomy/watchdog';
+import { resumeMonitor } from '../autonomy/monitor';
+import { MONITOR_IDS } from '../autonomy/config';
 
 // Single Memory instance used only for thread management in this route
 const memory = new Memory({ storage });
@@ -296,6 +298,7 @@ async function handleAgentsCommand(interaction: any): Promise<string> {
       const n = await resumeWatches();
       if (n > 0) notes.push(`re-armed ${n} watch${n === 1 ? '' : 'es'}`);
     }
+    if (!paused && MONITOR_IDS.includes(id)) await resumeMonitor(id);
   }
   refreshPresence();
   const names = ids.map((id) => AGENTS[id].label).join(', ');

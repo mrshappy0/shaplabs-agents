@@ -66,6 +66,15 @@ Fill in `.env`. Every variable is described below.
 | `AGENT_DAILY_BUDGET_USD` | Optional. Spend cap for all event-driven agents together per UTC day, estimated from token usage. Default `1`. When it's reached, agents keep watching with rules only (no LLM) until 00:00 UTC, and one alert is posted. Set the OpenAI project budget above this as a last resort. |
 | `AGENT_STATE_PATH` | Optional. Where budgets, pending wakes and watches are kept. Default: `agent-state.json` next to `discord-pending.json` (prod: `/data/agent-state.json`). |
 
+Each monitor agent runs once its variables are set; until then `/agents` shows it as "not set up".
+
+| Agent | Variables |
+|---|---|
+| Tower sentinel, backup verifier | `UNRAID_API_URL`, `UNRAID_API_KEY` (already set). Backup verifier, optional: `BACKUP_SHARE_PATTERN` (default `^ab_(\d{8})_(\d{6})$`), `BACKUP_MAX_AGE_DAYS` (default `16`). |
+| Media pipeline doctor | Any of `RADARR_URL` + `RADARR_API_KEY`, `SONARR_URL` + `SONARR_API_KEY` (Settings → General → API Key), `JELLYFIN_URL` + `JELLYFIN_API_KEY` (already set). |
+| Network watcher | `UNIFI_URL` (the console, e.g. `https://192.168.1.1`), `UNIFI_API_KEY` (UniFi Network → Settings → Control Plane → Integrations), optional `UNIFI_SITE`, and `UNIFI_VERIFY_TLS=false` if the console uses its self-signed certificate. |
+| Home Assistant experiment | `HOME_ASSISTANT_ACCESS_TOKEN` (already set) and `HOME_ASSISTANT_URL`, which defaults to the origin of `HOME_ASSISTANT_MCP_URL`. |
+
 ### Mastra
 
 | Variable | Description |

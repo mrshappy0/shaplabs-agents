@@ -1,0 +1,190 @@
+/**
+ * The generic monitor runner: senses → dedupe → brain or rules → next wake.
+ * Uses a fake monitor (Tower sentinel's limits) and a fake brain.
+ */
+import { rmSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setPaused } from '../../src/autonomy/budget';
+import { AGENTS } from '../../src/autonomy/config';
+import {
+  MONITOR_HEARTBEAT_KEY,
+  monitorKey,
+  runMonitorWake,
+  type Finding,
+  type MonitorBrainOutput,
+  type MonitorDef,
+  type MonitorThink,
+} from '../../src/autonomy/monitor';
+import { setWakeSender, type WakeEvent } from '../../src/autonomy/schedule';
+import { agentStatePath, readStore } from '../../src/autonomy/state';
+import { json, mockFetch, type RecordedCall } from '../helpers/fetch-mock';
+
+const AGENT = 'tower-sentinel' as const;
+const T0 = Date.parse('2026-12-02T12:00:00Z');
+const at = (min: number) => new Date(T0 + min * 60_000);
+
+let sent: WakeEvent[];
+let calls: RecordedCall[];
+let findings: Finding[];
+let missing: string | null;
+let senseError: Error | null;
+
+const fakeMonitor: MonitorDef = {
+  agent: AGENT,
+  missingConfig: () => missing,
+  async sense({ memory }) {
+    if (senseError) throw senseError;
+    memory.runs = ((memory.runs as number) ?? 0) + 1;
+    return { findings, context: ['ctx line'] };
+  },
+  brainHint: 'test hint',
+};
+const monitors = { [AGENT]: fakeMonitor };
+
+const disk3: Finding = { id: 'disk3:errors:5', severity: 'alert', title: 'disk3 has new I/O errors', detail: '0 → 5' };
+const hot: Finding = { id: 'disk1:temp', severity: 'warn', title: 'disk1 is running hot', detail: '51 °C' };
+
+function brain(output: Partial<MonitorBrainOutput>) {
+  return vi.fn<MonitorThink>(async () => ({
+    output: { alert: true, title: 'Disk trouble', summary: 'disk3 is failing.', advice: 'Replace disk3.', nextCheckMinutes: null, reason: 'errors', ...output },
+    model: 'openai/gpt-5-mini',
+    inputTokens: 2000,
+    outputTokens: 500,
+  }));
+}
+
+/** Arm the agent like the heartbeat does, then fire its current wake at `min`. */
+async function fire(min: number, think: MonitorThink) {
+  const wake = [...sent].reverse().find((e) => e.data.inputData.key === monitorKey(AGENT));
+  if (!wake) throw new Error('no wake scheduled');
+  return runMonitorWake(wake.data.inputData, { think, monitors, now: () => at(min) });
+}
+
+const posts = () => calls.filter((c) => c.url.includes('discord.com')).map((c) => JSON.parse(c.body!));
+
+beforeEach(async () => {
+  rmSync(agentStatePath(), { force: true });
+  sent = [];
+  setWakeSender(async (e) => {
+    sent.push(e);
+  });
+  findings = [];
+  missing = null;
+  senseError = null;
+  calls = mockFetch([
+    { method: 'POST', match: /discord\.com\/api\/v10\/channels\/test-channel\/messages$/, respond: () => json({ id: 'm1' }) },
+  ]);
+  await runMonitorWake({ key: MONITOR_HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), monitors, now: () => at(0) });
+});
+
+afterEach(() => {
+  setWakeSender(null);
+  rmSync(agentStatePath(), { force: true });
+});
+
+describe('monitor runner', () => {
+  it('heartbeat arms every monitor that has no pending wake, and only those given', () => {
+    expect(sent.map((e) => e.data.inputData.key)).toEqual([monitorKey(AGENT)]);
+    expect(sent[0].name).toBe('workflow.monitor-agents-workflow');
+    expect(sent[0].ts).toBe(at(AGENTS[AGENT].senseMinDelayMin).getTime());
+  });
+
+  it('is quiet when there is nothing, and schedules the next routine check', async () => {
+    const think = brain({});
+    expect(await fire(5, think)).toBe('quiet');
+    expect(think).not.toHaveBeenCalled();
+    expect(posts()).toHaveLength(0);
+    expect(sent[sent.length - 1].ts).toBe(at(5 + AGENTS[AGENT].cadenceMin!).getTime());
+    expect(readStore().monitors[AGENT]).toMatchObject({ lastOutcome: 'all clear', memory: { runs: 1 } });
+  });
+
+  it('asks the brain about new findings, posts its alert, and does not repeat it next check', async () => {
+    findings = [disk3, hot];
+    const think = brain({});
+    expect(await fire(5, think)).toBe('brain-alert');
+    expect(think.mock.calls[0][0]).toMatch(/test hint[\s\S]*disk3 has new I\/O errors[\s\S]*ctx line/);
+    const [post] = posts();
+    expect(post.embeds[0].title).toBe('Tower sentinel: Disk trouble');
+    expect(post.embeds[0].description).toMatch(/disk3 is failing[\s\S]*disk1 is running hot/);
+
+    expect(await fire(20, think)).toBe('quiet');
+    expect(think).toHaveBeenCalledOnce();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it('treats a finding that went away and came back as new', async () => {
+    findings = [disk3];
+    const think = brain({});
+    await fire(5, think);
+    findings = [];
+    await fire(20, think);
+    findings = [disk3];
+    expect(await fire(35, think)).toBe('brain-alert');
+    expect(think).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets the brain decide something is noise: nothing posted, not asked again', async () => {
+    findings = [hot];
+    const think = brain({ alert: false, reason: 'normal during parity check' });
+    expect(await fire(5, think)).toBe('brain-quiet');
+    expect(posts()).toHaveLength(0);
+    expect(await fire(20, think)).toBe('quiet');
+    expect(think).toHaveBeenCalledOnce();
+    expect(readStore().monitors[AGENT]?.notes?.[0]).toMatch(/let go: .*normal during parity check/);
+  });
+
+  it("uses the brain's next-check request, clamped", async () => {
+    findings = [disk3];
+    await fire(5, brain({ nextCheckMinutes: 2 }));
+    expect(sent[sent.length - 1].ts).toBe(at(5 + AGENTS[AGENT].llmMinDelayMin).getTime());
+  });
+
+  it('posts a rules-only alert when the budget is spent', async () => {
+    vi.stubEnv('AGENT_DAILY_BUDGET_USD', '0');
+    findings = [disk3];
+    const think = brain({});
+    expect(await fire(5, think)).toBe('rule-alert');
+    expect(think).not.toHaveBeenCalled();
+    const [post] = posts();
+    expect(post.embeds[0].description).toContain('disk3 has new I/O errors');
+    expect(post.embeds[0].footer.text).toMatch(/rules only: daily budget/);
+  });
+
+  it('falls back to rules when the LLM call fails', async () => {
+    findings = [disk3];
+    const think = vi.fn<MonitorThink>(async () => {
+      throw new Error('openai 500');
+    });
+    expect(await fire(5, think)).toBe('rule-alert');
+    expect(posts()[0].embeds[0].footer.text).toMatch(/LLM call failed/);
+  });
+
+  it('reports "not set up" and checks again much later when config is missing', async () => {
+    missing = 'UNRAID_API_URL';
+    expect(await fire(5, brain({}))).toBe('not-configured');
+    expect(readStore().monitors[AGENT]?.notConfigured).toBe('UNRAID_API_URL');
+    expect(sent[sent.length - 1].ts).toBe(at(5 + AGENTS[AGENT].maxDelayMin).getTime());
+  });
+
+  it("records a sense error as \"couldn't check\" without alerting", async () => {
+    senseError = new Error('Unraid API 502');
+    expect(await fire(5, brain({}))).toBe('sense-error');
+    expect(posts()).toHaveLength(0);
+    expect(readStore().monitors[AGENT]?.lastOutcome).toBe("couldn't check: Unraid API 502");
+  });
+
+  it('does nothing while paused, and the heartbeat skips it', async () => {
+    setPaused(AGENT, true);
+    expect(await fire(5, brain({}))).toBe('paused');
+    const before = sent.length;
+    await runMonitorWake({ key: MONITOR_HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), monitors, now: () => at(60) });
+    expect(sent).toHaveLength(before);
+    setPaused(AGENT, false);
+  });
+
+  it('ignores a stale wake', async () => {
+    const old = sent[0].data.inputData;
+    await fire(5, brain({}));
+    expect(await runMonitorWake(old, { think: brain({}), monitors, now: () => at(6) })).toBe('stale');
+  });
+});

@@ -55,12 +55,33 @@ export interface Watch {
   lastBrainNote?: string;
 }
 
+/** A finding a monitor already reported (or chose not to), so it isn't reported again every check. */
+export interface SeenFinding {
+  firstAt: string;
+  /** Last time it was alerted or deliberately suppressed. */
+  handledAt: string;
+  title: string;
+}
+
+export interface MonitorState {
+  /** Agent-specific baselines (known clients, error counts, samples...). */
+  memory: Record<string, unknown>;
+  seen: Record<string, SeenFinding>;
+  lastRunAt?: string;
+  lastOutcome?: string;
+  /** Set when the agent's env vars are missing. */
+  notConfigured?: string;
+  /** Short notes on recent alerts, fed back to the brain. */
+  notes?: string[];
+}
+
 export interface AgentStore {
   global: { today: Omit<DayUsage, 'llmWakes'>; budgetAlertSentFor?: string };
   agents: Partial<Record<AgentId, AgentState>>;
   /** At most one pending wake per key. A wake whose id doesn't match is stale and ignored. */
   wakes: Record<string, PendingWake>;
   watches: Record<string, Watch>;
+  monitors: Partial<Record<AgentId, MonitorState>>;
   presence?: { channelId: string; messageId: string };
 }
 
@@ -73,7 +94,7 @@ export function utcDay(now = new Date()): string {
 }
 
 function empty(): AgentStore {
-  return { global: { today: { day: utcDay(), spendUsd: 0 } }, agents: {}, wakes: {}, watches: {} };
+  return { global: { today: { day: utcDay(), spendUsd: 0 } }, agents: {}, wakes: {}, watches: {}, monitors: {} };
 }
 
 export function readStore(): AgentStore {
@@ -112,6 +133,12 @@ export function agentState(store: AgentStore, agent: AgentId, now = new Date()):
   if (current.today.day !== day) current.today = { day, llmWakes: 0, spendUsd: 0 };
   store.agents[agent] = current;
   return current;
+}
+
+export function monitorState(store: AgentStore, agent: AgentId): MonitorState {
+  const m = store.monitors[agent] ?? { memory: {}, seen: {} };
+  store.monitors[agent] = m;
+  return m;
 }
 
 export function globalToday(store: AgentStore, now = new Date()): AgentStore['global']['today'] {
