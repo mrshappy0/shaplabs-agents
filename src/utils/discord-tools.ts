@@ -45,6 +45,11 @@ function trunc(s: string, max = 1024): string {
   return s.length <= max ? s : s.slice(0, max - 3) + '...';
 }
 
+/** "ℹ" lines for things worth knowing that need no action. */
+function infoLines(info: string[] | undefined): string {
+  return (info ?? []).map(i => `\n  ℹ ${i}`).join('');
+}
+
 function channelId(): string {
   const id = process.env.DISCORD_CHANNEL_ID;
   if (!id) throw new Error('DISCORD_CHANNEL_ID is not set');
@@ -100,7 +105,7 @@ export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode 
 
   if (safeToUpdate.length > 0) {
     const lines = safeToUpdate
-      .map(c => `• **${c.containerName}** \`${c.currentVersion}\` → \`${c.latestVersion}\`\n  ${c.changesSummary}`)
+      .map(c => `• **${c.containerName}** \`${c.currentVersion}\` → \`${c.latestVersion}\`\n  ${c.changesSummary}${infoLines(c.info)}`)
       .join('\n');
     fields.push({ name: `🟢 Updating now (${safeToUpdate.length})`, value: trunc(lines) });
   }
@@ -109,7 +114,7 @@ export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode 
     const lines = newReview
       .map(c => {
         const warns = c.warnings.map(w => `  ⚠ ${w}`).join('\n');
-        return `• **${c.containerName}** \`${c.currentVersion}\` → \`${c.latestVersion}\`\n${warns}`;
+        return `• **${c.containerName}** \`${c.currentVersion}\` → \`${c.latestVersion}\`\n${warns}${infoLines(c.info)}`;
       })
       .join('\n');
     fields.push({ name: `🟡 Review First (${newReview.length})`, value: trunc(lines) });

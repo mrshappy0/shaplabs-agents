@@ -28,6 +28,7 @@ import {
   type ResolveVersionOutput,
 } from '../tools/docker-tools';
 import { notifyUpdateReport, type NotifyMode } from '../../utils/discord-tools';
+import { appCheckCovers, runAppChecks } from '../../utils/app-checks';
 import {
   PRERELEASE_MARK,
   changelogBetween,
@@ -54,6 +55,7 @@ const containerUpdateItem = z.object({
   latestVersion: z.string().describe("Latest available version or tag from the registry / GitHub"),
   changesSummary: z.string().describe("One-sentence summary of what changed in this release"),
   githubRepo: z.string().optional().describe("Upstream GitHub repo in owner/repo format, e.g. 'Radarr/Radarr'"),
+  info: z.array(z.string()).optional().describe('Worth knowing, but no action needed (shown with the update)'),
 });
 
 export const dockerReportSchema = z.object({
@@ -725,7 +727,13 @@ const llmSummarySchema = z.object({
       changesSummary: z.string().describe('One concrete sentence, past tense, about what changed.'),
       concerns: z
         .array(z.string())
-        .describe('Specific things to check before updating (migrations, config changes, known bugs). Empty if none.'),
+        .describe(
+          'Only things the owner must DO before or right after updating (a migration, a config change, ' +
+            'a removed setting they must replace). Empty for most updates.',
+        ),
+      notes: z
+        .array(z.string())
+        .describe('Worth knowing but needs no action (notable changes, removals that may not affect them). Usually empty.'),
     }),
   ),
 });
@@ -734,7 +742,14 @@ type LlmSummary = z.infer<typeof llmSummarySchema>['items'][number];
 
 async function summarizeChangelogs(
   mastraInstance: Mastra | undefined,
-  items: Array<{ containerName: string; currentVersion: string; latestVersion: string; githubRepo?: string; changelog: string }>,
+  items: Array<{
+    containerName: string;
+    currentVersion: string;
+    latestVersion: string;
+    githubRepo?: string;
+    changelog: string;
+    alreadyCheckedInCode?: string;
+  }>,
 ): Promise<Map<string, LlmSummary>> {
   const out = new Map<string, LlmSummary>();
   if (items.length === 0 || !mastraInstance) return out;
@@ -742,9 +757,15 @@ async function summarizeChangelogs(
   const agent = mastraInstance.getAgent('dockerClassifierAgent');
   const prompt = [
     'Summarise these container updates for a homelab owner.',
-    'For each container: one sentence on what changed between currentVersion and latestVersion,',
-    'and a list of concrete concerns ONLY if the notes describe something the owner must do or',
-    'watch for (migrations, config changes, removed features they may use, known regressions).',
+    'Context: every app runs in Docker on Unraid, and the update replaces the container image.',
+    'Ignore install instructions in the notes (how to update inside a container, update branches,',
+    'non-Docker installs): they never apply here.',
+    'For each container:',
+    '- changesSummary: one sentence on what changed between currentVersion and latestVersion.',
+    '- concerns: ONLY things the owner must do before or right after updating (a database migration,',
+    '  a config change, a removed setting they must replace, a known regression). Most updates have none.',
+    '- notes: anything else worth knowing. Usually empty.',
+    'Do not raise concerns about anything listed in alreadyCheckedInCode; that is handled separately.',
     'Return exactly one item per container, using the containerName given.',
     '',
     JSON.stringify(items, null, 2),
@@ -814,7 +835,7 @@ const classifyUpdatesStep = createStep({
       // What will be installed: the new image's own version label beats
       // GitHub's latest release (which can run ahead of, or behind, the image).
       const target = c.remoteVersion ?? c.latestVersion ?? null;
-      const currentVersion = normalizeVersion(c.runningVersion) ?? c.tag;
+      const currentVersion = normalizeVersion(c.runningVersion) ?? 'unknown';
       const latestVersion = normalizeVersion(target) ?? c.tag;
       // Same app version, new image: a base-image / packaging rebuild.
       const rebuild = compareVersions(c.runningVersion, target) === 0;
@@ -841,6 +862,15 @@ const classifyUpdatesStep = createStep({
       return { c, currentVersion, latestVersion, cls, rebuild, changelog };
     });
 
+    // ── 1b. App checks: judge the update against this setup via the app's own API ──
+    const appChecks = new Map(
+      await Promise.all(
+        decided
+          .filter((d) => d.cls.bucket !== 'skip')
+          .map(async (d) => [d.c.name, await runAppChecks(d.c.image, d.changelog)] as const),
+      ),
+    );
+
     // ── 2. LLM summaries (optional) ──
     const summaries = await summarizeChangelogs(
       mastraInstance,
@@ -852,12 +882,15 @@ const classifyUpdatesStep = createStep({
           latestVersion: d.latestVersion,
           githubRepo: d.c.githubRepo,
           changelog: d.changelog!,
+          alreadyCheckedInCode: appCheckCovers(d.c.image) ?? undefined,
         })),
     );
 
     // ── 3. Merge ──
     for (const { c, currentVersion, latestVersion, cls, rebuild, changelog } of decided) {
       const llm = summaries.get(c.name);
+      const app = appChecks.get(c.name) ?? { reasons: [], notes: [] };
+      const info = [...app.notes, ...(llm?.notes ?? [])];
       const item = {
         containerName: c.name,
         currentVersion,
@@ -871,13 +904,14 @@ const classifyUpdatesStep = createStep({
                 (c.githubRepo ? `; see https://github.com/${c.githubRepo}/releases.` : '.')
               : fallbackSummary(c)),
         githubRepo: c.githubRepo,
+        ...(info.length > 0 ? { info } : {}),
       };
 
+      const concerns = llm?.concerns ?? [];
       if (cls.bucket === 'skip') {
         report.skip.push({ containerName: c.name, latestVersion, reason: cls.reasons.join(' ') });
-      } else if (cls.bucket === 'reviewFirst' || (llm?.concerns.length ?? 0) > 0) {
-        const warnings = cls.bucket === 'reviewFirst' ? [...cls.reasons] : [];
-        for (const concern of llm?.concerns ?? []) warnings.push(concern);
+      } else if (cls.bucket === 'reviewFirst' || app.reasons.length > 0 || concerns.length > 0) {
+        const warnings = [...(cls.bucket === 'reviewFirst' ? cls.reasons : []), ...app.reasons, ...concerns];
         report.reviewFirst.push({ ...item, warnings });
       } else {
         report.safeToUpdate.push({ ...item, notes: cls.reasons.join(' ') });

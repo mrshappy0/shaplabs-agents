@@ -8,6 +8,7 @@ export default defineConfig({
     // (e.g. the pending-store path) is isolated per file.
     isolate: true,
     restoreMocks: true,
+    unstubEnvs: true,
     unstubGlobals: true,
   },
 });

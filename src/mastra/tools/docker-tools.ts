@@ -60,15 +60,26 @@ export type ResolveVersionOutput = {
  */
 export function versionFromLabels(labels: Record<string, string> | null | undefined): string | null {
   const l = labels ?? {};
-  const raw =
-    l['org.opencontainers.image.version'] ||
+  const candidates = [
+    l['org.opencontainers.image.version'],
     // linuxserver images use build_version: "Linuxserver.io version:- X.Y.Z-lsNNN ..."
-    l['build_version']?.match(/version:-\s*([^\s]+)/)?.[1] ||
-    null;
-  // Reject Ubuntu/Debian-style release names (e.g. "24.04", "22.04") that
-  // leak through from base image labels; they are not the app version.
-  if (raw !== null && /^\d{2}\.\d{2}$/.test(raw)) return null;
-  return raw;
+    l['build_version']?.match(/version:-\s*([^\s]+)/)?.[1],
+  ];
+  for (const raw of candidates) {
+    if (raw && looksLikeAppVersion(raw)) return raw;
+  }
+  return null;
+}
+
+/**
+ * True for real app versions ("4.0.20.3014", "v1.2", "release-2.3.0", "10.10.7-ls75").
+ * False for tags and hashes that images put in version labels ("latest-amd64",
+ * "8d8ce4ad-ls35", "develop") and for Ubuntu/Debian release names ("24.04").
+ */
+export function looksLikeAppVersion(raw: string): boolean {
+  const v = raw.trim().replace(/^(version|release)[-_]/i, '').replace(/^v(?=\d)/i, '');
+  if (/^\d{2}\.\d{2}$/.test(v)) return false;
+  return /^\d+\.\d+/.test(v);
 }
 
 export const listDockerContainers = createTool({
@@ -328,7 +339,7 @@ export const checkGithubReleases = createTool({
           isPreRelease: release.prerelease,
           isDraft: release.draft,
           // Truncate huge changelogs to keep token usage manageable
-          body: (release.body || 'No release notes provided.').slice(0, 500),
+          body: (release.body || 'No release notes provided.').slice(0, 2000),
           url: release.html_url,
         })),
         rateLimitRemaining: rateLimitRemaining >= 0 ? rateLimitRemaining : undefined,
