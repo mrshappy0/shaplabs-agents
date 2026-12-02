@@ -1,0 +1,178 @@
+/**
+ * Post-update watchdog end to end: real state store, real scheduler (with the
+ * Inngest send captured), real rules, Unraid and Discord over mocked HTTP, and
+ * a fake brain in place of the LLM.
+ */
+import { rmSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setWakeSender, type WakeEvent } from '../../src/autonomy/schedule';
+import { agentStatePath, readStore } from '../../src/autonomy/state';
+import { setPaused } from '../../src/autonomy/budget';
+import {
+  HEARTBEAT_KEY,
+  runWatchdogWake,
+  startWatches,
+  watchKey,
+  type BrainOutput,
+  type Think,
+} from '../../src/autonomy/watchdog';
+import { json, mockFetch, unraidContainersResponse, type RecordedCall } from '../helpers/fetch-mock';
+
+const T0 = Date.parse('2026-12-02T12:00:00Z');
+const at = (minutes: number) => new Date(T0 + minutes * 60_000);
+
+let sent: WakeEvent[];
+let status: string;
+let state: string;
+let discord: RecordedCall[];
+
+function installHttp() {
+  const calls = mockFetch([
+    {
+      match: 'http://unraid.test/graphql',
+      respond: () =>
+        unraidContainersResponse([
+          { id: 'c1', name: 'radarr', image: 'lscr.io/linuxserver/radarr:latest', imageId: 'sha256:new', state, status },
+        ]),
+    },
+    { method: 'POST', match: /discord\.com\/api\/v10\/channels\/test-channel\/messages$/, respond: () => json({ id: 'm1' }) },
+  ]);
+  discord = calls;
+  return calls;
+}
+
+const discordPosts = () => discord.filter((c) => c.url.includes('discord.com')).map((c) => JSON.parse(c.body!));
+
+function brain(output: Partial<BrainOutput>) {
+  return vi.fn<Think>(async () => ({
+    output: { verdict: 'recovered', summary: 's', advice: '', nextCheckMinutes: null, reason: 'r', ...output },
+    model: 'openai/gpt-5-mini',
+    inputTokens: 1000,
+    outputTokens: 500,
+  }));
+}
+
+/** Fire the latest scheduled wake at `minutes` after the update. */
+async function fireLatest(minutes: number, think: Think) {
+  const event = sent[sent.length - 1];
+  return runWatchdogWake(event.data.inputData, { think, now: () => at(minutes) });
+}
+
+beforeEach(async () => {
+  rmSync(agentStatePath(), { force: true });
+  sent = [];
+  setWakeSender(async (e) => {
+    sent.push(e);
+  });
+  status = 'Up 5 minutes';
+  state = 'RUNNING';
+  installHttp();
+  await startWatches([{ container: 'radarr', previousImageId: 'sha256:old', newImageId: 'sha256:new' }], at(0));
+});
+
+afterEach(() => {
+  setWakeSender(null);
+  rmSync(agentStatePath(), { force: true });
+});
+
+describe('post-update watchdog', () => {
+  it('watches a healthy container for an hour with rules only, then closes quietly', async () => {
+    const think = brain({});
+    expect(sent).toHaveLength(1);
+    expect(sent[0].ts).toBe(at(5).getTime());
+
+    const outcomes = [];
+    for (const [m, s] of [[5, 'Up 5 minutes'], [15, 'Up 15 minutes'], [30, 'Up 30 minutes'], [60, 'Up About an hour']] as const) {
+      status = s;
+      outcomes.push(await fireLatest(m, think));
+    }
+
+    expect(outcomes).toEqual(['checking', 'checking', 'checking', 'healthy']);
+    expect(think).not.toHaveBeenCalled();
+    expect(discordPosts()).toHaveLength(0);
+    expect(readStore().watches).toEqual({});
+    expect(readStore().wakes).toEqual({});
+  });
+
+  it('asks the brain about a problem and posts one alert on a regression', async () => {
+    status = 'Restarting (1) 10 seconds ago';
+    state = 'RESTARTING';
+    const think = brain({ verdict: 'regression', summary: 'radarr keeps crashing since the update.', advice: 'Roll back.' });
+
+    expect(await fireLatest(5, think)).toBe('brain-regression');
+
+    expect(think).toHaveBeenCalledOnce();
+    expect(think.mock.calls[0][0]).toMatch(/restart-looping/);
+    const [post] = discordPosts();
+    expect(post.embeds[0].title).toMatch(/radarr: likely regression/);
+    expect(post.embeds[0].fields).toEqual(
+      expect.arrayContaining([{ name: 'Suggestion', value: 'Roll back.' }]),
+    );
+    expect(readStore().watches).toEqual({});
+    expect(readStore().agents['post-update-watchdog']?.today.llmWakes).toBe(1);
+  });
+
+  it("lets the brain pick when to look again, clamped to the agent's limits", async () => {
+    status = 'Up 15 minutes (unhealthy)';
+    const think = brain({ verdict: 'keep-watching', nextCheckMinutes: 1, reason: 'migration running' });
+
+    expect(await fireLatest(15, think)).toBe('brain-watching');
+
+    const wake = sent[sent.length - 1];
+    expect(wake.ts).toBe(at(15 + 15).getTime()); // asked for 1 min, got the 15-min floor
+    expect(readStore().wakes[watchKey('radarr')].reason).toBe('migration running');
+    expect(discordPosts()).toHaveLength(0);
+  });
+
+  it('falls back to a rules-only alert when the LLM budget is spent', async () => {
+    vi.stubEnv('AGENT_DAILY_BUDGET_USD', '0');
+    status = 'Exited (1) 1 minute ago';
+    state = 'EXITED';
+    const think = brain({});
+
+    expect(await fireLatest(5, think)).toBe('rule-alert');
+
+    expect(think).not.toHaveBeenCalled();
+    const [post] = discordPosts();
+    expect(post.embeds[0].title).toMatch(/radarr looks unhealthy/);
+    expect(post.embeds[0].footer.text).toMatch(/rules only \(daily budget/);
+  });
+
+  it('caps LLM calls per watch, then alerts with rules', async () => {
+    status = 'Up 15 minutes (unhealthy)';
+    const think = brain({ verdict: 'keep-watching', nextCheckMinutes: 30 });
+
+    expect(await fireLatest(15, think)).toBe('brain-watching');
+    expect(await fireLatest(45, think)).toBe('brain-watching');
+    expect(await fireLatest(75, think)).toBe('brain-watching');
+    expect(await fireLatest(105, think)).toBe('rule-alert');
+
+    expect(think).toHaveBeenCalledTimes(3);
+    expect(discordPosts()).toHaveLength(1);
+  });
+
+  it('ignores a stale wake that was replaced by a newer one', async () => {
+    const stale = sent[0].data.inputData;
+    await startWatches([{ container: 'radarr', newImageId: 'sha256:new' }], at(1));
+    expect(await runWatchdogWake(stale, { think: brain({}), now: () => at(5) })).toBe('stale');
+  });
+
+  it('does nothing while paused, and the heartbeat leaves paused agents alone', async () => {
+    setPaused('post-update-watchdog', true);
+    expect(await fireLatest(5, brain({}))).toBe('paused');
+    const before = sent.length;
+    await runWatchdogWake({ key: HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), now: () => at(60) });
+    expect(sent).toHaveLength(before);
+    setPaused('post-update-watchdog', false);
+  });
+
+  it('heartbeat re-arms a lost wake and closes watches older than a day', async () => {
+    // The 5-minute wake was never delivered.
+    await runWatchdogWake({ key: HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), now: () => at(30) });
+    expect(sent).toHaveLength(2);
+    expect(readStore().watches.radarr).toBeDefined();
+
+    await runWatchdogWake({ key: HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), now: () => at(25 * 60) });
+    expect(readStore().watches).toEqual({});
+  });
+});

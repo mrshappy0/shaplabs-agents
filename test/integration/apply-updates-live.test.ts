@@ -13,6 +13,7 @@ import {
   dockerApplyUpdatesWorkflow,
   type ApplyUpdatesReport,
 } from '../../src/mastra/workflows/docker-apply-updates-workflow';
+import { readStore } from '../../src/autonomy/state';
 import { json, mockFetch, registryRoutes, unraidContainersResponse, type FakeContainer, type RecordedCall } from '../helpers/fetch-mock';
 
 const UNRAID = process.env.UNRAID_API_URL!;
@@ -102,6 +103,8 @@ describe('dockerApplyUpdatesWorkflow (live mutations, mocked Unraid)', () => {
     ]);
     expect(report.summary).toMatchObject({ succeeded: 1, failed: 0, verified: 1, unverified: 0 });
     expect(calls.filter(isMutation)).toHaveLength(1);
+    // Hands the updated container to the post-update watchdog.
+    expect(readStore().watches.radarr).toMatchObject({ previousImageId: 'sha256:old', newImageId: 'sha256:new' });
   });
 
   it('reports a failure when Unraid "succeeds" but the image did not change', async () => {
@@ -117,6 +120,7 @@ describe('dockerApplyUpdatesWorkflow (live mutations, mocked Unraid)', () => {
     expect(report.succeeded).toEqual([]);
     expect(report.failed).toHaveLength(1);
     expect(report.failed[0].message).toContain('still on the old image');
+    expect(readStore().watches.jellyfin).toBeUndefined();
     expect(report.summary.headline).toContain('1 failed');
   });
 

@@ -69,6 +69,8 @@ export interface FakeContainer {
   image: string; // e.g. "lscr.io/linuxserver/radarr:latest"
   imageId: string; // sha256:...
   state?: string;
+  /** Docker status text, e.g. "Up 5 minutes (healthy)". Defaults to "Up 2 days". */
+  status?: string;
   labels?: Record<string, string> | null;
   /** Unraid template path. Defaults to a dockerMan template; pass null for compose-managed containers. */
   templatePath?: string | null;
@@ -84,7 +86,7 @@ export function unraidContainersResponse(containers: FakeContainer[]): Response 
           image: c.image,
           imageId: c.imageId,
           state: c.state ?? 'RUNNING',
-          status: 'Up 2 days',
+          status: c.status ?? 'Up 2 days',
           autoStart: true,
           labels: c.labels ?? {},
           templatePath:

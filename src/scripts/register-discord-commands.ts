@@ -33,6 +33,34 @@ const commands = clearGlobal ? [] : [
     default_member_permissions: null,
   },
   {
+    name: 'agents',
+    description: 'Show what the event-driven agents are doing, or pause / resume them',
+    default_member_permissions: null,
+    options: [
+      {
+        type: 3, // STRING
+        name: 'action',
+        description: 'status (default), pause or resume',
+        required: false,
+        choices: [
+          { name: 'status', value: 'status' },
+          { name: 'pause', value: 'pause' },
+          { name: 'resume', value: 'resume' },
+        ],
+      },
+      {
+        type: 3,
+        name: 'agent',
+        description: 'Which agent (default: all)',
+        required: false,
+        choices: [
+          { name: 'all', value: 'all' },
+          { name: 'post-update-watchdog', value: 'post-update-watchdog' },
+        ],
+      },
+    ],
+  },
+  {
     name: 'clear',
     description: 'Delete all messages in this channel and reset bot memory',
     default_member_permissions: null,

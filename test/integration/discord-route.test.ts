@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { getPending, savePending } from '../../src/utils/discord-pending';
 import { createDiscordRouteHandler } from '../../src/server/discord-route';
 import { json, mockFetch } from '../helpers/fetch-mock';
+import { agentStatePath, readStore } from '../../src/autonomy/state';
 
 let keys: CryptoKeyPair;
 
@@ -111,6 +112,42 @@ describe('POST /discord', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].method).toBe('PATCH');
     expect(JSON.parse(calls[0].body!).content).toContain('not waiting in this approval any more');
+  });
+
+  it('answers /agents status straight away, privately, from the local state', async () => {
+    const res = await createDiscordRouteHandler(fakeMastra().mastra)(
+      await signedRequest({ type: 2, data: { name: 'agents' }, token: 'itok' }),
+    );
+    const body = (await res.json()) as { type: number; data: { content: string; flags: number } };
+    expect(body.type).toBe(4);
+    expect(body.data.flags).toBe(64);
+    expect(body.data.content).toMatch(/Post-update watchdog/);
+    expect(body.data.content).toMatch(/Today: ~\$0\.000 of \$1\.00/);
+  });
+
+  it('only lets approvers pause agents', async () => {
+    process.env.DISCORD_APPROVER_IDS = 'u-approver';
+    try {
+      const handler = createDiscordRouteHandler(fakeMastra().mastra);
+      const pause = (user: string) =>
+        signedRequest({
+          type: 2,
+          data: { name: 'agents', options: [{ name: 'action', value: 'pause' }] },
+          member: { user: { id: user } },
+          token: 'itok',
+        });
+
+      const denied = (await (await handler(await pause('u-stranger'))).json()) as { data: { content: string } };
+      expect(denied.data.content).toContain('not on the list');
+      expect(readStore().agents['post-update-watchdog']?.paused ?? false).toBe(false);
+
+      const ok = (await (await handler(await pause('u-approver'))).json()) as { data: { content: string } };
+      expect(ok.data.content).toMatch(/Paused: Post-update watchdog/);
+      expect(readStore().agents['post-update-watchdog']?.paused).toBe(true);
+    } finally {
+      delete process.env.DISCORD_APPROVER_IDS;
+      rmSync(agentStatePath(), { force: true });
+    }
   });
 
   it('rejects unknown interaction types with 400', async () => {

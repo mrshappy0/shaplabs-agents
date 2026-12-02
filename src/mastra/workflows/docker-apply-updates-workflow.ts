@@ -45,6 +45,7 @@ import {
 import { notifyApplyReport } from '../../utils/discord-tools';
 import { busyReason } from '../../utils/app-checks';
 import { updateLog } from '../../utils/update-log';
+import { startWatches } from '../../autonomy/watchdog';
 
 // Minimal execution context for calling a tool's `execute` directly from a
 // workflow step — see the note in docker-update-cycle-workflow.ts.
@@ -92,6 +93,8 @@ const verificationSchema = z.object({
   verified: z.boolean(),
   localDigest: z.string().optional(),
   remoteDigest: z.string().optional(),
+  /** Image the container ran before this update. */
+  previousDigest: z.string().optional(),
   note: z.string().optional(),
 });
 
@@ -521,6 +524,7 @@ const verifyUpdatesStep = createStep({
           verified: true,
           localDigest: o.newImageId,
           remoteDigest: o.expectedImageId,
+          previousDigest: o.previousImageId,
           note: dryRun ? 'Dry run — nothing changed.' : 'New image confirmed on Unraid.',
         });
       } else if (o.result === 'pending') {
@@ -586,6 +590,15 @@ const notifyDiscordStep = createStep({
       failed: inputData.failed.map((c) => `${c.containerName}: ${c.error ?? c.message}`),
       skipped: inputData.skipped.map((c) => `${c.containerName}: ${c.reason}`),
     });
+    // Hand every container that really changed to the post-update watchdog.
+    // startWatches never throws, so it can't fail the update report.
+    if (!inputData.dryRun) {
+      await startWatches(
+        inputData.verification
+          .filter((v) => v.verified)
+          .map((v) => ({ container: v.containerName, previousImageId: v.previousDigest, newImageId: v.localDigest })),
+      );
+    }
     try {
       await notifyApplyReport(inputData, reportMessageId);
     } catch (err) {

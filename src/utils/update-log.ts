@@ -20,10 +20,14 @@ export const UPDATE_LOG_LIMITS = { maxBytes: 1024 * 1024, keep: 5 };
 
 const PROJECT_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
+/** Directory for runtime data: /data in prod (next to discord-pending.json), the project root in dev. */
+export function dataDir(): string {
+  return process.env.DISCORD_PENDING_PATH ? dirname(process.env.DISCORD_PENDING_PATH) : PROJECT_ROOT;
+}
+
 export function updateLogPath(): string {
   if (process.env.UPDATE_LOG_PATH) return process.env.UPDATE_LOG_PATH;
-  const dataDir = process.env.DISCORD_PENDING_PATH ? dirname(process.env.DISCORD_PENDING_PATH) : PROJECT_ROOT;
-  return resolve(dataDir, 'logs', 'docker-updates.log');
+  return resolve(dataDir(), 'logs', 'docker-updates.log');
 }
 
 function rotate(path: string): void {
@@ -36,7 +40,7 @@ function rotate(path: string): void {
   renameSync(path, `${path}.1`);
 }
 
-type Field = string | number | boolean | null | undefined | string[];
+export type Field = string | number | boolean | null | undefined | string[];
 
 function fmt(v: Field): string {
   if (Array.isArray(v)) return v.join(',');
@@ -44,21 +48,28 @@ function fmt(v: Field): string {
   return /\s|=/.test(s) ? JSON.stringify(s) : s;
 }
 
-/** Log one event, e.g. updateLog('apply.container', { container: 'radarr', result: 'updated', ms: 41000 }). */
-export function updateLog(event: string, fields: Record<string, Field> = {}): void {
+/**
+ * Write one event to stdout (`[prefix] event k=v ...`) and as a JSON line to `path`.
+ * Never throws: a full or read-only disk must not break the caller.
+ */
+export function appendLogLine(path: string, prefix: string, event: string, fields: Record<string, Field> = {}): void {
   const at = new Date().toISOString();
   const pairs = Object.entries(fields).filter(([, v]) => v !== undefined && v !== null && v !== '');
   try {
-    console.log(`[docker-update] ${event} ${pairs.map(([k, v]) => `${k}=${fmt(v)}`).join(' ')}`.trimEnd());
+    console.log(`[${prefix}] ${event} ${pairs.map(([k, v]) => `${k}=${fmt(v)}`).join(' ')}`.trimEnd());
   } catch {
     // ignore
   }
   try {
-    const path = updateLogPath();
     mkdirSync(dirname(path), { recursive: true });
     rotate(path);
     appendFileSync(path, JSON.stringify({ at, event, ...Object.fromEntries(pairs) }) + '\n');
   } catch {
-    // A full or read-only disk must never break an update run.
+    // ignore
   }
+}
+
+/** Log one event, e.g. updateLog('apply.container', { container: 'radarr', result: 'updated', ms: 41000 }). */
+export function updateLog(event: string, fields: Record<string, Field> = {}): void {
+  appendLogLine(updateLogPath(), 'docker-update', event, fields);
 }
