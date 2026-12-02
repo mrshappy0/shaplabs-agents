@@ -71,6 +71,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec mastra build --studio
+      # Boot the built server and check /health, /discord, /inngest and API
+      # auth: catches startup-only config errors the tests can't see.
+      - name: Boot smoke test
+        timeout-minutes: 3
+        run: bash scripts/smoke-test.sh
 
   docker:
     name: Docker image build

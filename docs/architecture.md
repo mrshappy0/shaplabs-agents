@@ -7,48 +7,34 @@ How the pieces fit together.
 ```
 Discord Channel
     │
-    ├─ User types a message ──────────────────────────────┐
-    │                                                      ▼
-    │                                          Discord Gateway (WebSocket)
-    │                                          src/mastra/discord-gateway.ts
-    │                                                      │
-    ├─ User clicks /docker-check ─────────────────────────┤
-    │                                                      │
-    │  Discord POSTs to Tailscale Funnel URL               │
-    │  (/api/discord)                                      │
-    │       │                                              │
-    │       ▼                                              │
-    │  discord-route.ts                                    │
-    │  (verifies Ed25519 sig)                              │
-    │       │                                              │
-    └───────┴──────────────────────────────────────────────┤
-                                                           ▼
-                                              dockerManagerAgent
-                                              (gpt-4o, with Memory)
-                                              Shared thread: discord-{channelId}-chat
-                                                           │
-                              ┌────────────────────────────┤
-                              ▼                            ▼
-                  dockerUpdateWorkflow         dockerApplyUpdatesWorkflow
-                  (check for updates)          (apply confirmed updates)
-                              │
-                    ┌─────────┼─────────┐
-                    ▼         ▼         ▼
-               Unraid API  Docker    GitHub
-               (GraphQL)  Registry  Releases
-                              │
-                              ▼
-                  dockerClassifierAgent
-                  (gpt-4o-mini, no tools)
-                  reads changelogs → safe / reviewFirst / skip
-                              │
-                              ▼
-                  Discord embed posted to channel
-                  (buttons for reviewFirst items)
-
-Inngest cron (daily 19:00 UTC)
+    ├─ User types a message ──▶ Discord Gateway (WebSocket) ──▶ dockerManagerAgent
+    │                           src/server/discord-gateway.ts    (gpt-5.2, with Memory)
+    │                                                            Shared thread: discord-{channelId}-chat
+    │                                                                 │ can run
+    │                                                        ┌────────┴────────┐
+    │                                                        ▼                 ▼
+    │                                          dockerUpdateCycleWorkflow  dockerApplyUpdatesWorkflow
     │
-    └─▶ dockerCronWorkflow ──▶ dockerManagerAgent (same shared thread)
+    ├─ User clicks /docker-check ──┐
+    │                              │   Discord POSTs to Tailscale Funnel (/discord)
+    ├─ User clicks approval button─┤        │
+    │                              ▼        ▼
+    │                         discord-route.ts  (verifies Ed25519 sig)
+    │                              │
+    │             /docker-check    │    approval button
+    │                    ▼         │         ▼
+    │        dockerUpdateCycleWorkflow   dockerApplyUpdatesWorkflow
+    │        (directly — no agent)       (directly — no agent)
+    │
+    └────────────── all workflows post their result embeds to the channel
+
+dockerUpdateCycleWorkflow internals:
+    list (Unraid GraphQL) → registry digest check → GitHub releases
+      → dockerClassifierAgent (gpt-5-mini, no tools): safe / reviewFirst / skip
+      → auto-apply safe updates → Discord embed (+ buttons for reviewFirst)
+
+Inngest cron (daily 18:00 UTC)
+    └─▶ dockerCronWorkflow ──▶ dockerUpdateCycleWorkflow (directly — no agent)
 ```
 
 ## Request flows
@@ -63,22 +49,22 @@ Inngest cron (daily 19:00 UTC)
 
 ### Flow 2: `/docker-check` slash command
 
-1. Discord POSTs to `https://<funnel>/api/discord`
+1. Discord POSTs to `https://<funnel>/discord`
 2. `discord-route.ts` verifies the Ed25519 signature (required by Discord)
 3. Responds immediately with a deferred message (Discord requires a response within 3 seconds)
 4. Fires `handleDockerCheck` in `setImmediate` (fire-and-forget)
-5. `dockerManagerAgent` runs `dockerUpdateWorkflow`, which:
+5. Runs `dockerUpdateCycleWorkflow` **directly** (no LLM manager in the path — "run a check now" is deterministic), which:
    - **Step 1**: Lists all containers from Unraid GraphQL API
    - **Step 2**: Checks each against its Docker registry for a digest change
    - **Step 3**: Merges results — splits into: needs update, digest-pinned, up-to-date, errors
    - **Step 4**: Fetches GitHub release notes for containers that have updates
    - **Step 5**: `dockerClassifierAgent` reads changelogs and outputs structured JSON classification
-6. Agent auto-applies `safeToUpdate` containers via `dockerApplyUpdatesWorkflow`
+6. The workflow auto-applies `safeToUpdate` containers via `dockerApplyUpdatesWorkflow`
 7. Posts results embed to Discord; if `reviewFirst` containers exist, posts approval buttons and saves state to `discord-pending.json`
 
 ### Flow 3: User clicks an approval button
 
-1. Discord POSTs the button interaction to `/api/discord`
+1. Discord POSTs the button interaction to `/discord`
 2. `discord-route.ts` decodes the `custom_id`: `apply_one:{runId}:{containerName}` or `apply_all:{runId}`
 3. Looks up the pending state from `discord-pending.json` using `runId`
 4. Fires `dockerApplyUpdatesWorkflow` for the selected container(s)
@@ -87,31 +73,38 @@ Inngest cron (daily 19:00 UTC)
 
 ### Flow 4: Inngest cron (daily)
 
-1. Inngest fires `dockerCronWorkflow` at `0 19 * * *` (UTC)
-2. Calls `dockerManagerAgent` with the same `resource`/`thread` as all other triggers
+1. Inngest fires `dockerCronWorkflow` at `0 18 * * *` (UTC)
+2. Its single step runs `dockerUpdateCycleWorkflow` **directly** — no LLM manager deciding whether to check, so the scheduled run is deterministic
 3. Full check + auto-apply + Discord report — identical to Flow 2
 
 ## Memory and conversation continuity
 
-All four triggers share one Mastra Memory thread:
+The **gateway chat** path (Flow 1) is the only one that uses the LLM manager
+agent, and it persists to one Mastra Memory thread:
 
 ```
 resource: 'discord'
 thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 ```
 
-This means:
-- A cron check at noon writes its results into the thread
-- When you type "update Radarr" at 3pm, the agent reads back and finds what the check found about Radarr
-- `/docker-check` results are in the same window as chat messages
-- The window is the last **20 messages** (configured in `docker-manager-agent.ts`)
+- The window is the last **20 messages** (configured in `docker-manager-agent.ts`).
+- Memory holds the *conversation* — which containers you've discussed and prior
+  decisions — not a cache of check results.
+- The daily cron and `/docker-check` run the check workflow **directly** (no
+  agent), so their results are **not** written to this thread. They post their
+  report embeds to the channel instead. This is deliberate: it keeps the
+  scheduled/slash checks deterministic and stops large check reports from
+  crowding out real conversation in the agent's context window.
+- Because of this, when you ask the chat agent about update status it runs a
+  **fresh** check rather than answering from a stale/absent cached result — see
+  the agent's instructions in `docker-manager-agent.ts`.
 
 ## Security
 
 | Concern | How it's handled |
 |---|---|
-| Discord interaction authenticity | Ed25519 signature verified on every POST to `/api/discord` using `DISCORD_PUBLIC_KEY` |
-| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>` except `/api/discord` and `/api/inngest`. Studio is served at `/studio` (public SPA, but API calls still need the token). |
+| Discord interaction authenticity | Ed25519 signature verified on every POST to `/discord` using `DISCORD_PUBLIC_KEY` |
+| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>` `/discord` and `/inngest` are custom routes outside `/api` (Mastra reserves `/api/*` for its built-in routes) and are public: Discord requests are signature-verified, and Inngest is only reachable on the internal Docker network. Studio is served at `/studio` (public SPA, but API calls still need the token). |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
 | Discord pending state | `discord-pending.json` stored locally; entries expire after 24h; `runId` is a timestamp-based opaque ID |
@@ -121,17 +114,17 @@ This means:
 | File | Role |
 |---|---|
 | `src/mastra/index.ts` | Wires everything: Mastra instance, routes, gateway startup |
-| `src/mastra/discord-gateway.ts` | Discord WebSocket Gateway — chat interface |
-| `src/mastra/server/discord-route.ts` | Hono route handler for Discord slash commands and button interactions |
+| `src/server/discord-gateway.ts` | Discord WebSocket Gateway — chat interface |
+| `src/server/discord-route.ts` | Hono route handler for Discord slash commands and button interactions |
 | `src/mastra/agents/docker-manager-agent.ts` | Primary agent: orchestrates workflows, talks to user, holds memory |
 | `src/mastra/agents/docker-classifier-agent.ts` | LLM-only classifier: no tools, reads changelogs, outputs risk classification |
-| `src/mastra/workflows/docker-update-workflow.ts` | 5-step check workflow (deterministic steps + one AI step) |
+| `src/mastra/workflows/docker-update-cycle-workflow.ts` | Check workflow (deterministic steps + one AI classify step) |
 | `src/mastra/workflows/docker-apply-updates-workflow.ts` | 3-step apply workflow: preflight → mutate → verify |
 | `src/mastra/workflows/docker-cron-workflow.ts` | Inngest cron wrapper (thin — just calls the manager agent) |
 | `src/mastra/tools/docker-tools.ts` | All Unraid/registry/GitHub tool definitions |
-| `src/mastra/tools/discord-tools.ts` | Discord embed builders for update and apply reports |
-| `src/mastra/tools/discord-bot.ts` | Discord REST API helpers (postMessage, editMessage, buttons) |
-| `src/mastra/tools/discord-pending.ts` | Read/write/expire pending approval state |
+| `src/utils/discord-tools.ts` | Discord embed builders for update and apply reports |
+| `src/utils/discord-bot.ts` | Discord REST API helpers (postMessage, editMessage, buttons) |
+| `src/utils/discord-pending.ts` | Read/write/expire pending approval state |
 | `src/mastra/inngest/index.ts` | Inngest client configuration |
 | `src/mastra/storage.ts` | LibSQL (SQLite) storage — memory threads, traces, workflow state |
 | `src/scripts/register-discord-commands.ts` | One-shot slash command registration script |

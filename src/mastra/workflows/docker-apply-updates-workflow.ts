@@ -32,6 +32,7 @@
  */
 
 import { createWorkflow, createStep } from '@mastra/core/workflows';
+import { noopObserve } from '@mastra/core/tools';
 import { z } from 'zod';
 import {
   listDockerContainers,
@@ -42,6 +43,10 @@ import {
   type UpdateDockerContainerOutput,
 } from '../tools/docker-tools';
 import { notifyApplyReport } from '../../utils/discord-tools';
+
+// Minimal execution context for calling a tool's `execute` directly from a
+// workflow step — see the note in docker-update-cycle-workflow.ts.
+const toolCtx = { observe: noopObserve };
 
 // ── Shared input item schema ──────────────────────────────────────────────────
 //
@@ -135,7 +140,7 @@ const preflightCheckStep = createStep({
     // Fetch the live container list so we have current imageId values
     const liveList = (await listDockerContainers.execute!(
       { stateFilter: null },
-      {},
+      toolCtx,
     )) as ListDockerContainersOutput;
 
     if (liveList.error) {
@@ -204,7 +209,7 @@ const preflightCheckStep = createStep({
             localImageId: live.imageId,
           })),
         },
-        {},
+        toolCtx,
       )) as CheckRegistryUpdatesOutput;
       allRegistryResults.push(...result.results);
     }
@@ -301,7 +306,7 @@ type ApplyOutcome = z.infer<typeof applyOutcomeSchema>;
 type LiveContainer = ListDockerContainersOutput['containers'][number];
 
 async function findLiveContainer(name: string): Promise<LiveContainer | undefined | null> {
-  const list = (await listDockerContainers.execute!({ stateFilter: null }, {})) as ListDockerContainersOutput;
+  const list = (await listDockerContainers.execute!({ stateFilter: null }, toolCtx)) as ListDockerContainersOutput;
   if (list.error) return null; // unknown — Unraid busy or unreachable
   return list.containers.find((c) => c.name === name);
 }
@@ -342,7 +347,7 @@ async function applyOne(container: z.infer<typeof confirmedContainerSchema>): Pr
       tag: container.tag,
       dryRun: false,
     },
-    {},
+    toolCtx,
   )) as UpdateDockerContainerOutput;
 
   if (res.outcome === 'failed') {

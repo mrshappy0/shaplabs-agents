@@ -23,7 +23,7 @@ Fill in `.env`. Every variable is described below.
 
 | Variable | Description |
 |---|---|
-| `OPENAI_API_KEY` | API key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys). The classifier agent uses `gpt-4o-mini`; the manager agent uses `gpt-4o`. |
+| `OPENAI_API_KEY` | API key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys). The classifier agent uses `gpt-5-mini`; the manager agent uses `gpt-5.2`. |
 
 ### Unraid API
 
@@ -59,14 +59,6 @@ Fill in `.env`. Every variable is described below.
 | Variable | Description |
 |---|---|
 | `MASTRA_JWT_SECRET` | A 256-bit hex secret used to sign and verify JWT tokens. Generate one with `openssl rand -hex 32`. Guards all `/api/*` routes — the Discord and Inngest routes are public. See [Studio access](#studio-access) for how to generate a bearer token. |
-
-### Home Assistant MCP (optional)
-
-| Variable | Description |
-|---|---|
-| `MCP_PROXY_PATH` | Path to the `mcp-proxy` binary if you're using the Home Assistant MCP integration. |
-| `HOME_ASSISTANT_MCP_URL` | Your Home Assistant MCP server URL. |
-| `HOME_ASSISTANT_ACCESS_TOKEN` | Long-lived Home Assistant access token. |
 
 ---
 
@@ -131,7 +123,7 @@ Each bot only responds to its configured `DISCORD_CHANNEL_ID`, so even if both b
 
 Once Tailscale Funnel is running (next section), set the **Interactions Endpoint URL** in the Discord Developer Portal:
 
-- **General Information → Interactions Endpoint URL**: `https://<your-funnel-hostname>/api/discord`
+- **General Information → Interactions Endpoint URL**: `https://<your-funnel-hostname>/discord`
 
 Discord will send a verification ping — the server must be running for this to succeed.
 
@@ -171,7 +163,7 @@ Inngest drives the daily cron schedule and handles durable workflow execution.
 npm install -g inngest-cli
 
 # Start the Inngest dev server (keep this running alongside Mastra)
-npx inngest-cli@latest dev -u http://localhost:4111/api/inngest
+npx inngest-cli@latest dev -u http://localhost:4111/inngest
 ```
 
 The Inngest dev server UI opens at [http://localhost:8288](http://localhost:8288). You can inspect function runs, trigger workflows manually, and see cron schedules here.
@@ -179,7 +171,7 @@ The Inngest dev server UI opens at [http://localhost:8288](http://localhost:8288
 The cron is configured in `src/mastra/workflows/docker-cron-workflow.ts`:
 
 ```
-cron: '0 19 * * *'   →   Daily at 19:00 UTC (12:00 PM MST)
+cron: '0 18 * * *'   →   Daily at 18:00 UTC (12:00 PM MDT / 11:00 AM MST)
 ```
 
 Change the cron expression there to adjust the schedule.
@@ -192,7 +184,7 @@ Three processes need to be running:
 
 ```bash
 # Terminal 1 — Inngest dev server
-npx inngest-cli@latest dev -u http://localhost:4111/api/inngest
+npx inngest-cli@latest dev -u http://localhost:4111/inngest
 
 # Terminal 2 — Mastra (starts the agent server + Discord gateway WebSocket)
 pnpm dev
@@ -204,7 +196,7 @@ tailscale funnel 4111
 Once all three are up:
 - `/docker-check` in Discord triggers a manual check
 - Typing any message in the channel goes to the agent
-- The daily cron fires automatically at 19:00 UTC
+- The daily cron fires automatically at 18:00 UTC
 
 ---
 
@@ -337,7 +329,7 @@ This gives you a stable public URL like `https://<unraid-hostname>.<tailnet>.ts.
 In the Discord Developer Portal → your Unraid app → **General Information → Interactions Endpoint URL**:
 
 ```
-https://<unraid-tailscale-hostname>:8443/api/discord
+https://<unraid-tailscale-hostname>:8443/discord
 ```
 
 Discord sends a verification ping — the stack must be running for it to succeed.

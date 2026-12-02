@@ -21,7 +21,7 @@ cp .env.example .env
 # edit .env — see docs/setup.md for what each var does
 
 # 3. Start the Inngest dev server (separate terminal)
-npx inngest-cli@latest dev -u http://localhost:4111/api/inngest
+npx inngest-cli@latest dev -u http://localhost:4111/inngest
 
 # 4. Start Mastra
 pnpm dev
@@ -62,25 +62,29 @@ You can also just **type in the channel** — the bot reads every message and re
 ## Project layout
 
 ```
-src/mastra/
-  index.ts                    # Mastra instance, routes, gateway startup
-  discord-gateway.ts          # Discord WebSocket listener (chat interface)
-  storage.ts                  # LibSQL (SQLite) storage adapter
-  agents/
-    docker-classifier-agent.ts  # Classifies update risk from changelogs (no tools)
-    docker-manager-agent.ts     # Orchestrates check + apply workflows, talks to user
-    weather-agent.ts            # Example agent (not used in production)
-  workflows/
-    docker-update-workflow.ts   # 5-step check: list → registry → merge → changelog → classify
-    docker-apply-updates-workflow.ts  # 3-step apply: preflight → update → verify
-    docker-cron-workflow.ts     # Inngest cron wrapper (daily at 19:00 UTC)
-  tools/
-    docker-tools.ts             # Unraid API, Docker registry, GitHub release tools
+src/
+  mastra/
+    index.ts                    # Mastra instance, routes, gateway startup
+    storage.ts                  # LibSQL (SQLite) storage adapter
+    agents/
+      docker-classifier-agent.ts  # Classifies update risk from changelogs (no tools)
+      docker-manager-agent.ts     # Chat agent: orchestrates check + apply workflows
+    workflows/
+      docker-update-cycle-workflow.ts   # Check: list → registry → changelog → classify → auto-apply safe
+      docker-apply-updates-workflow.ts  # Apply: preflight → update → verify
+      docker-cron-workflow.ts     # Inngest cron (daily 18:00 UTC) → runs the check workflow directly
+      docker-cron-test-workflow.ts # Optional 2-min test cron (disabled by default)
+    tools/
+      docker-tools.ts             # Unraid API, Docker registry, GitHub release tools
+    inngest/
+      index.ts                    # Inngest client
+  server/
+    discord-gateway.ts          # Discord WebSocket listener (chat interface)
+    discord-route.ts            # Hono route: verifies Discord signatures, handles interactions
+  utils/
     discord-tools.ts            # Discord embed formatters (update report, apply report)
     discord-bot.ts              # Discord REST API helpers (post, edit, buttons)
     discord-pending.ts          # Pending approval state (JSON file, 24h TTL)
-  server/
-    discord-route.ts            # Hono route: verifies Discord signatures, handles interactions
   scripts/
     register-discord-commands.ts  # One-shot slash command registration
 ```
@@ -133,7 +137,7 @@ A `Dockerfile` and `docker-compose.yml` are included. Inngest runs as a sidecar 
 3. Put your secrets in `/mnt/user/appdata/mastra-app/secrets.env` (root-only, `chmod 600`). Keep them off the flash drive. See [docs/setup.md](docs/setup.md#running-on-unraid-docker-compose).
 4. Start the stack
 5. Enable Tailscale Funnel on Unraid: `tailscale funnel --bg --https=8443 4111`
-6. Set the Discord **Interactions Endpoint URL** to `https://<unraid-tailscale-hostname>:8443/api/discord`
+6. Set the Discord **Interactions Endpoint URL** to `https://<unraid-tailscale-hostname>:8443/discord`
 
 See [docs/setup.md](docs/setup.md#running-on-unraid-docker-compose) for the full guide.
 

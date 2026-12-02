@@ -1,5 +1,5 @@
 /**
- * Discord Interactions Route Handler  ( /api/discord )
+ * Discord Interactions Route Handler  ( /discord )
  *
  * Registered as a custom Mastra API route. Discord POSTs every slash command
  * and button click here. We verify the Ed25519 signature (required by Discord),
@@ -22,8 +22,7 @@
 import type { Mastra } from '@mastra/core/mastra';
 import { getPending, deletePending, removeContainerFromPending } from '../utils/discord-pending';
 import { editInteractionResponse, followupMessage, clearChannelMessages } from '../utils/discord-bot';
-import { GATEWAY_RESOURCE_ID, gatewayThreadId } from './discord-gateway';
-import { DOCKER_CHECK_PROMPT } from '../mastra/agents/docker-manager-agent';
+import { gatewayThreadId } from './discord-gateway';
 import { Memory } from '@mastra/memory';
 import { storage } from '../mastra/storage';
 
@@ -209,16 +208,15 @@ async function handleDockerCheck(
   mastra: Mastra,
 ): Promise<void> {
   try {
-    const agent = mastra.getAgent('dockerManagerAgent');
-    const channelId = process.env.DISCORD_CHANNEL_ID ?? 'default';
-    await agent.generate(DOCKER_CHECK_PROMPT, {
-      memory: {
-        resource: GATEWAY_RESOURCE_ID,
-        thread: gatewayThreadId(channelId),
-      },
-    });
+    // Run the deterministic check workflow directly — the same path the daily
+    // cron uses. "/docker-check" means "run a check now", so there is no reason
+    // to route it through the LLM manager and risk it deciding not to run.
+    // dockerUpdateCycleWorkflow posts its own Discord report when it finishes.
+    const workflow = mastra.getWorkflow('dockerUpdateCycleWorkflow');
+    const run = await workflow.createRun();
+    await run.start({ inputData: { stateFilter: 'all' } });
   } catch (err) {
-    console.error('[discord-route] docker-check agent error:', err);
+    console.error('[discord-route] docker-check workflow error:', err);
   }
 }
 

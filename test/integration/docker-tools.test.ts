@@ -1,6 +1,7 @@
 /**
  * Tool integration tests — real tool code, HTTP mocked at the fetch boundary.
  */
+import { noopObserve } from '@mastra/core/tools';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   checkRegistryUpdates,
@@ -14,9 +15,11 @@ import {
 import { json, mockFetch, unraidContainersResponse } from '../helpers/fetch-mock';
 
 const UNRAID = process.env.UNRAID_API_URL!;
+/** Tools called directly (as the workflows do) need an observe context. */
+const ctx = { observe: noopObserve };
 
 const list = async () =>
-  (await listDockerContainers.execute!({ stateFilter: null }, {})) as ListDockerContainersOutput;
+  (await listDockerContainers.execute!({ stateFilter: null }, ctx)) as ListDockerContainersOutput;
 
 describe('listDockerContainers', () => {
   it('parses image refs, digest pins and version labels from Unraid', async () => {
@@ -79,7 +82,7 @@ describe('listDockerContainers', () => {
           ]),
       },
     ]);
-    const out = (await listDockerContainers.execute!({ stateFilter: 'exited' }, {})) as ListDockerContainersOutput;
+    const out = (await listDockerContainers.execute!({ stateFilter: 'exited' }, ctx)) as ListDockerContainersOutput;
     expect(out.containers.map((c) => c.name)).toEqual(['down']);
   });
 
@@ -94,7 +97,7 @@ describe('listDockerContainers', () => {
 
 describe('checkRegistryUpdates', () => {
   const check = async (containers: { image: string; tag: string; localImageId: string }[]) =>
-    (await checkRegistryUpdates.execute!({ containers }, {})) as CheckRegistryUpdatesOutput;
+    (await checkRegistryUpdates.execute!({ containers }, ctx)) as CheckRegistryUpdatesOutput;
 
   it('reports an update when the remote config digest differs (single-arch)', async () => {
     const calls = mockFetch([
@@ -151,7 +154,7 @@ describe('checkRegistryUpdates', () => {
 
 describe('updateDockerContainer', () => {
   const input = { containerId: 'abc123', containerName: 'radarr', image: 'lscr.io/linuxserver/radarr', tag: 'latest' };
-  const update = async () => (await updateDockerContainer.execute!(input, {})) as UpdateDockerContainerOutput;
+  const update = async () => (await updateDockerContainer.execute!(input, ctx)) as UpdateDockerContainerOutput;
 
   beforeEach(() => {
     UPDATE_MUTATION_TIMING.timeoutMs = 15 * 60_000;
@@ -159,7 +162,7 @@ describe('updateDockerContainer', () => {
 
   it('makes no HTTP calls in dry-run mode', async () => {
     const calls = mockFetch([]);
-    const out = (await updateDockerContainer.execute!({ ...input, dryRun: true }, {})) as UpdateDockerContainerOutput;
+    const out = (await updateDockerContainer.execute!({ ...input, dryRun: true }, ctx)) as UpdateDockerContainerOutput;
     expect(out.success).toBe(true);
     expect(out.message).toContain('[dry-run]');
     expect(calls).toHaveLength(0);
