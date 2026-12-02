@@ -15,14 +15,13 @@
  *                                   (already updated, or registry error) are
  *                                   separated out so we never blindly restart.
  *
- *   Step 2  applyUpdatesStep     → Calls the Unraid GraphQL mutation for each
- *                                   confirmed container, one at a time (serial).
- *                                   Serial execution is intentional — Unraid queues
- *                                   image pulls and parallel calls can cause races.
+ *   Step 2  applyUpdatesStep     → Sends one Unraid updateContainer mutation per
+ *                                   confirmed container, serially, and waits until
+ *                                   the container runs a new image (the only reliable
+ *                                   success signal) before starting the next one.
  *
- *   Step 3  verifyUpdatesStep    → Re-checks registry digests for every container
- *                                   that was updated. Confirms local imageId now
- *                                   matches the remote digest (true success signal).
+ *   Step 3  verifyUpdatesStep    → Builds the report from those outcomes. No extra
+ *                                   network calls.
  *
  * Safe-by-default
  * ───────────────
@@ -34,7 +33,14 @@
 
 import { createWorkflow, createStep } from '@mastra/core/workflows';
 import { z } from 'zod';
-import { listDockerContainers, checkRegistryUpdates, updateDockerContainer, type ListDockerContainersOutput, type CheckRegistryUpdatesOutput } from '../tools/docker-tools';
+import {
+  listDockerContainers,
+  checkRegistryUpdates,
+  updateDockerContainer,
+  type ListDockerContainersOutput,
+  type CheckRegistryUpdatesOutput,
+  type UpdateDockerContainerOutput,
+} from '../tools/docker-tools';
 import { notifyApplyReport } from '../../utils/discord-tools';
 
 // ── Shared input item schema ──────────────────────────────────────────────────
@@ -93,8 +99,8 @@ export const applyUpdatesReportSchema = z.object({
     skipped: z.number().int().describe('Already up to date or preflight error'),
     succeeded: z.number().int(),
     failed: z.number().int(),
-    verified: z.number().int().describe('Confirmed by post-update registry check'),
-    unverified: z.number().int().describe('Updated but digest not yet confirmed (Unraid may still be pulling)'),
+    verified: z.number().int().describe('Containers confirmed running a new image'),
+    unverified: z.number().int().describe('Update still running on Unraid when we stopped waiting'),
     headline: z.string(),
   }),
   succeeded: z.array(updateResultSchema),
@@ -157,6 +163,15 @@ const preflightCheckStep = createStep({
         skipped.push({
           containerName: candidate.containerName,
           reason: 'Container not found on Unraid — may have been removed or renamed.',
+        });
+        continue;
+      }
+      if (live.templatePath === null) {
+        skipped.push({
+          containerName: candidate.containerName,
+          reason:
+            'Container has no Unraid template (it is managed elsewhere, e.g. a compose stack), ' +
+            'so Unraid cannot update it. Update it where it is defined.',
         });
         continue;
       }
@@ -244,223 +259,241 @@ const preflightCheckStep = createStep({
 });
 
 // ── Step 2: Apply updates (serial) ───────────────────────────────────────────
+//
+// How Unraid behaves (checked against unraid/api and unraid/webgui source):
+//   • docker.updateContainer runs Unraid's update_container script synchronously:
+//     pull → stop → remove → recreate from the template. A big pull takes minutes.
+//   • Unraid's nginx gives /graphql the default 60 s read timeout, so long updates
+//     come back as 504 while the script keeps running.
+//   • The script exits 0 even when the pull fails or there is no template, so a
+//     clean mutation response does not prove anything was updated.
+//
+// So the only reliable success signal is: the container now runs a different
+// image than before. For every container we send ONE mutation, then watch the
+// container list until its imageId changes (or we give up). Waiting here also
+// keeps updates truly serial: the next mutation never starts while Unraid is
+// still working on the previous container.
+
+/** Polling knobs. Mutable so tests can make them instant. */
+export const APPLY_TIMING = {
+  /** Delay between container-list polls. */
+  pollIntervalMs: 10_000,
+  /** After a completed mutation: extra polls before declaring the image unchanged. */
+  completedRechecks: 3,
+  /** After an in-progress mutation: how long to wait for the new image. */
+  inProgressTimeoutMs: 15 * 60_000,
+};
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const applyOutcomeSchema = z.object({
+  containerName: z.string(),
+  /** updated = new imageId observed; unchanged = Unraid finished but image is the same; pending = gave up waiting; rejected = mutation failed. */
+  result: z.enum(['updated', 'unchanged', 'pending', 'rejected']),
+  message: z.string(),
+  previousImageId: z.string(),
+  newImageId: z.string().optional(),
+  expectedImageId: z.string().describe('Remote digest seen at preflight'),
+});
+
+type ApplyOutcome = z.infer<typeof applyOutcomeSchema>;
+
+type LiveContainer = ListDockerContainersOutput['containers'][number];
+
+async function findLiveContainer(name: string): Promise<LiveContainer | undefined | null> {
+  const list = (await listDockerContainers.execute!({ stateFilter: null }, {})) as ListDockerContainersOutput;
+  if (list.error) return null; // unknown — Unraid busy or unreachable
+  return list.containers.find((c) => c.name === name);
+}
+
+/**
+ * Poll Unraid until the container's imageId differs from `previousImageId`.
+ * Returns the new imageId, or undefined when it never changed in time.
+ */
+async function waitForNewImage(
+  name: string,
+  previousImageId: string,
+  opts: { attempts?: number; deadline?: number },
+): Promise<string | undefined> {
+  for (let i = 0; ; i++) {
+    const live = await findLiveContainer(name);
+    // undefined: container is mid-recreate (removed, not yet created). Keep waiting.
+    if (live && live.imageId !== previousImageId) return live.imageId;
+
+    const outOfAttempts = opts.attempts !== undefined && i + 1 >= opts.attempts;
+    const pastDeadline = opts.deadline !== undefined && Date.now() >= opts.deadline;
+    if (outOfAttempts || pastDeadline) return undefined;
+    await sleep(APPLY_TIMING.pollIntervalMs);
+  }
+}
+
+async function applyOne(container: z.infer<typeof confirmedContainerSchema>): Promise<ApplyOutcome> {
+  const base = {
+    containerName: container.containerName,
+    previousImageId: container.localDigest,
+    expectedImageId: container.remoteDigest,
+  };
+
+  const res = (await updateDockerContainer.execute!(
+    {
+      containerId: container.dockerId,
+      containerName: container.containerName,
+      image: container.image,
+      tag: container.tag,
+      dryRun: false,
+    },
+    {},
+  )) as UpdateDockerContainerOutput;
+
+  if (res.outcome === 'failed') {
+    return { ...base, result: 'rejected', message: res.error ?? res.message };
+  }
+
+  let newImageId: string | undefined;
+  if (res.outcome === 'completed') {
+    newImageId =
+      res.newImageId && res.newImageId !== container.localDigest
+        ? res.newImageId
+        : await waitForNewImage(container.containerName, container.localDigest, {
+            attempts: APPLY_TIMING.completedRechecks,
+          });
+    if (!newImageId) {
+      return {
+        ...base,
+        result: 'unchanged',
+        message:
+          'Unraid finished, but the container is still on the old image. The image pull probably failed ' +
+          '(for example a registry rate limit) or the container has no Unraid template. ' +
+          'Check the Docker log on Unraid.',
+      };
+    }
+  } else {
+    newImageId = await waitForNewImage(container.containerName, container.localDigest, {
+      deadline: Date.now() + APPLY_TIMING.inProgressTimeoutMs,
+    });
+    if (!newImageId) {
+      const mins = Math.round(APPLY_TIMING.inProgressTimeoutMs / 60_000);
+      return {
+        ...base,
+        result: 'pending',
+        message: `${res.message} Still on the old image after ${mins} min; check the Unraid Docker tab.`,
+      };
+    }
+  }
+
+  return {
+    ...base,
+    result: 'updated',
+    newImageId,
+    message:
+      newImageId === container.remoteDigest
+        ? 'Updated; now running the latest registry image.'
+        : 'Updated to a new image (the registry has changed again since preflight).',
+  };
+}
 
 const applyUpdatesStep = createStep({
   id: 'apply-updates',
   description:
-    'Calls the Unraid GraphQL mutation for each confirmed container one at a time. ' +
-    'Serial order is intentional — Unraid queues image pulls and parallel mutations ' +
-    'can cause race conditions. Respects dryRun flag.',
+    'Sends one Unraid updateContainer mutation per confirmed container, serially, and waits ' +
+    'until the container runs a new image before moving on. Respects dryRun.',
   inputSchema: z.object({
     confirmed: z.array(confirmedContainerSchema),
     skipped: z.array(skippedContainerSchema),
     dryRun: z.boolean(),
   }),
   outputSchema: z.object({
-    succeeded: z.array(updateResultSchema),
-    failed: z.array(updateResultSchema),
+    outcomes: z.array(applyOutcomeSchema),
     skipped: z.array(skippedContainerSchema),
-    confirmedSnapshot: z.array(confirmedContainerSchema), // passed through for verify step
+    confirmedCount: z.number(),
     dryRun: z.boolean(),
   }),
   execute: async ({ inputData }) => {
     const { confirmed, skipped, dryRun } = inputData;
-
-    const succeeded: z.infer<typeof updateResultSchema>[] = [];
-    const failed: z.infer<typeof updateResultSchema>[] = [];
+    const outcomes: ApplyOutcome[] = [];
 
     // Serial — intentional. Do NOT convert to Promise.all.
     for (const container of confirmed) {
-      type UpdateOutput = {
-        containerName: string;
-        success: boolean;
-        message: string;
-        error?: string;
-      };
-
-      const result = (await updateDockerContainer.execute!(
-        {
-          containerId: container.dockerId,
+      if (dryRun) {
+        outcomes.push({
           containerName: container.containerName,
-          image: container.image,
-          tag: container.tag,
-          dryRun,
-        },
-        {},
-      )) as UpdateOutput;
-
-      if (result.success) {
-        succeeded.push({
-          containerName: result.containerName,
-          success: true,
-          message: result.message,
+          result: 'updated',
+          message: `[dry-run] Would update ${container.image}:${container.tag}.`,
+          previousImageId: container.localDigest,
+          expectedImageId: container.remoteDigest,
         });
-      } else {
-        failed.push({
-          containerName: result.containerName,
-          success: false,
-          message: result.message,
-          error: result.error,
-        });
+        continue;
       }
-
-      // Brief pause between mutations to let Unraid process each request.
-      // Unraid's Docker management is single-threaded at the daemon level.
-      if (!dryRun) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        outcomes.push(await applyOne(container));
+      } catch (err) {
+        outcomes.push({
+          containerName: container.containerName,
+          result: 'pending',
+          message: `Lost track of the update: ${err instanceof Error ? err.message : String(err)}`,
+          previousImageId: container.localDigest,
+          expectedImageId: container.remoteDigest,
+        });
       }
     }
 
-    return {
-      succeeded,
-      failed,
-      skipped,
-      confirmedSnapshot: confirmed,
-      dryRun,
-    };
+    return { outcomes, skipped, confirmedCount: confirmed.length, dryRun };
   },
 });
 
-// ── Step 3: Verify updates ────────────────────────────────────────────────────
-//
-// Re-checks registry digests for every container that received a successful
-// update mutation. Because Unraid pulls images asynchronously, this step
-// polls with retries before giving up. A container that is "unverified" is
-// not necessarily broken — Unraid may still be pulling the image.
-
-const VERIFY_RETRIES = 10;
-const VERIFY_DELAY_MS = 30_000; // 30 s between retries — large images (e.g. ollama) can take several minutes
-const VERIFY_INITIAL_WAIT_MS = 20_000; // 20 s initial wait before first check — no point polling immediately
+// ── Step 3: Build the report ──────────────────────────────────────────────────
 
 const verifyUpdatesStep = createStep({
   id: 'verify-updates',
   description:
-    'Re-checks registry digests for successfully updated containers to confirm ' +
-    'Unraid pulled the new image. Waits 20 s before the first check, then polls ' +
-    'up to 10 times with 30-second delays (up to ~5 minutes total). ' +
-    'Containers still showing the old digest are marked unverified (Unraid ' +
-    'may still be pulling). Produces the final ApplyUpdatesReport.',
+    'Turns the per-container outcomes into the final ApplyUpdatesReport. A container counts as ' +
+    'succeeded only when Unraid is running it on a new image.',
   inputSchema: z.object({
-    succeeded: z.array(updateResultSchema),
-    failed: z.array(updateResultSchema),
+    outcomes: z.array(applyOutcomeSchema),
     skipped: z.array(skippedContainerSchema),
-    confirmedSnapshot: z.array(confirmedContainerSchema),
+    confirmedCount: z.number(),
     dryRun: z.boolean(),
   }),
   outputSchema: applyUpdatesReportSchema,
   execute: async ({ inputData }) => {
-    const { succeeded, failed, skipped, confirmedSnapshot, dryRun } = inputData;
+    const { outcomes, skipped, confirmedCount, dryRun } = inputData;
 
-    const succeededNames = new Set(succeeded.map((s) => s.containerName));
-    const toVerify = confirmedSnapshot.filter((c) => succeededNames.has(c.containerName));
-
+    const succeeded: z.infer<typeof updateResultSchema>[] = [];
+    const failed: z.infer<typeof updateResultSchema>[] = [];
     const verification: z.infer<typeof verificationSchema>[] = [];
 
-    if (dryRun || toVerify.length === 0) {
-      // Nothing to check in dry-run mode or if no updates succeeded
-      for (const c of toVerify) {
+    for (const o of outcomes) {
+      if (o.result === 'updated') {
+        succeeded.push({ containerName: o.containerName, success: true, message: o.message });
         verification.push({
-          containerName: c.containerName,
-          verified: dryRun,
-          note: dryRun ? 'Dry run — skipped verification.' : 'No verification needed.',
+          containerName: o.containerName,
+          verified: true,
+          localDigest: o.newImageId,
+          remoteDigest: o.expectedImageId,
+          note: dryRun ? 'Dry run — nothing changed.' : 'New image confirmed on Unraid.',
         });
-      }
-    } else {
-      // Poll until all containers show updated digests or retries are exhausted
-      const pendingVerification = new Map(toVerify.map((c) => [c.containerName, c]));
-      const verificationResults = new Map<string, z.infer<typeof verificationSchema>>();
-
-      // Initial wait — give Unraid time to start the pull before we check
-      await new Promise((resolve) => setTimeout(resolve, VERIFY_INITIAL_WAIT_MS));
-
-      for (let attempt = 1; attempt <= VERIFY_RETRIES; attempt++) {
-        if (pendingVerification.size === 0) break;
-
-        const batch = Array.from(pendingVerification.values());
-
-        const freshList = (await listDockerContainers.execute!(
-          { stateFilter: null },
-          {},
-        )) as ListDockerContainersOutput;
-
-        const freshMap = new Map(
-          (freshList.containers ?? []).map((c) => [c.name, c]),
-        );
-
-        const checkTargets = batch
-          .map((c) => {
-            const fresh = freshMap.get(c.containerName);
-            return fresh
-              ? { name: c.containerName, image: fresh.image, tag: fresh.tag, imageId: fresh.imageId, expectedRemote: c.remoteDigest }
-              : null;
-          })
-          .filter(Boolean) as Array<{ name: string; image: string; tag: string; imageId: string; expectedRemote: string }>;
-
-        if (checkTargets.length === 0) break;
-
-        const registryResult = (await checkRegistryUpdates.execute!(
-          {
-            containers: checkTargets.map((t) => ({
-              image: t.image,
-              tag: t.tag,
-              localImageId: t.imageId,
-            })),
-          },
-          {},
-        )) as CheckRegistryUpdatesOutput;
-
-        const resultMap = new Map(registryResult.results.map((r) => [`${r.image}:${r.tag}`, r]));
-
-        for (const target of checkTargets) {
-          const reg = resultMap.get(`${target.image}:${target.tag}`);
-
-          if (reg && !reg.error && !reg.updateAvailable) {
-            // Local digest matches remote — update confirmed
-            verificationResults.set(target.name, {
-              containerName: target.name,
-              verified: true,
-              localDigest: reg.localDigest,
-              remoteDigest: reg.remoteDigest,
-              note: `Verified on attempt ${attempt}/${VERIFY_RETRIES}.`,
-            });
-            pendingVerification.delete(target.name);
-          }
-        }
-
-        if (pendingVerification.size > 0 && attempt < VERIFY_RETRIES) {
-          await new Promise((resolve) => setTimeout(resolve, VERIFY_DELAY_MS));
-        }
-      }
-
-      // Mark anything still pending as unverified
-      for (const [name, container] of pendingVerification) {
-        verificationResults.set(name, {
-          containerName: name,
+      } else if (o.result === 'pending') {
+        verification.push({
+          containerName: o.containerName,
           verified: false,
-          remoteDigest: container.remoteDigest,
-          note:
-            `Digest still differs after ${VERIFY_RETRIES} attempts. ` +
-            'Unraid may still be pulling the image. Check the Unraid Docker tab.',
+          localDigest: o.previousImageId,
+          remoteDigest: o.expectedImageId,
+          note: o.message,
         });
-      }
-
-      for (const [, result] of verificationResults) {
-        verification.push(result);
+      } else {
+        failed.push({ containerName: o.containerName, success: false, message: o.message, error: o.message });
       }
     }
 
-    // ── Build final report ────────────────────────────────────────────────────
-    const verifiedCount = verification.filter((v) => v.verified).length;
-    const unverifiedCount = verification.filter((v) => !v.verified).length;
+    const pending = verification.filter((v) => !v.verified).length;
 
     const headline = dryRun
       ? `[dry-run] Would update ${succeeded.length} container(s) — no changes made.`
       : [
-          `Updated ${succeeded.length} container(s) successfully.`,
+          `Updated ${succeeded.length} container(s).`,
           failed.length > 0 ? `${failed.length} failed.` : null,
-          skipped.length > 0 ? `${skipped.length} skipped (already current or preflight error).` : null,
-          verifiedCount > 0 ? `${verifiedCount} digest-verified.` : null,
-          unverifiedCount > 0 ? `${unverifiedCount} unverified (Unraid may still be pulling).` : null,
+          pending > 0 ? `${pending} still updating.` : null,
+          skipped.length > 0 ? `${skipped.length} skipped.` : null,
         ]
           .filter(Boolean)
           .join(' ');
@@ -469,13 +502,13 @@ const verifyUpdatesStep = createStep({
       appliedAt: new Date().toISOString(),
       dryRun,
       summary: {
-        requested: confirmedSnapshot.length + skipped.length,
-        confirmed: confirmedSnapshot.length,
+        requested: confirmedCount + skipped.length,
+        confirmed: confirmedCount,
         skipped: skipped.length,
         succeeded: succeeded.length,
         failed: failed.length,
-        verified: verifiedCount,
-        unverified: unverifiedCount,
+        verified: succeeded.length,
+        unverified: pending,
         headline,
       },
       succeeded,

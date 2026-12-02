@@ -1,19 +1,19 @@
 /**
  * Tool integration tests — real tool code, HTTP mocked at the fetch boundary.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   checkRegistryUpdates,
   listDockerContainers,
   updateDockerContainer,
+  UPDATE_MUTATION_TIMING,
   type CheckRegistryUpdatesOutput,
   type ListDockerContainersOutput,
+  type UpdateDockerContainerOutput,
 } from '../../src/mastra/tools/docker-tools';
 import { json, mockFetch, unraidContainersResponse } from '../helpers/fetch-mock';
 
 const UNRAID = process.env.UNRAID_API_URL!;
-
-type UpdateOutput = { containerName: string; success: boolean; message: string; error?: string };
 
 const list = async () =>
   (await listDockerContainers.execute!({ stateFilter: null }, {})) as ListDockerContainersOutput;
@@ -64,6 +64,8 @@ describe('listDockerContainers', () => {
       runningVersion: null,
     });
     expect(out.containers[2]).toMatchObject({ image: 'redis', tag: 'latest' });
+    expect(out.containers[0].templatePath).toContain('my-radarr.xml');
+    expect(JSON.parse(calls[0].body!).query).toContain('templatePath');
   });
 
   it('filters by state', async () => {
@@ -149,39 +151,96 @@ describe('checkRegistryUpdates', () => {
 
 describe('updateDockerContainer', () => {
   const input = { containerId: 'abc123', containerName: 'radarr', image: 'lscr.io/linuxserver/radarr', tag: 'latest' };
+  const update = async () => (await updateDockerContainer.execute!(input, {})) as UpdateDockerContainerOutput;
+
+  beforeEach(() => {
+    UPDATE_MUTATION_TIMING.timeoutMs = 15 * 60_000;
+  });
 
   it('makes no HTTP calls in dry-run mode', async () => {
     const calls = mockFetch([]);
-    const out = (await updateDockerContainer.execute!({ ...input, dryRun: true }, {})) as UpdateOutput;
+    const out = (await updateDockerContainer.execute!({ ...input, dryRun: true }, {})) as UpdateDockerContainerOutput;
     expect(out.success).toBe(true);
     expect(out.message).toContain('[dry-run]');
     expect(calls).toHaveLength(0);
   });
 
-  it('falls back to alternate ids until the mutation succeeds', async () => {
+  it('sends one mutation with the exact container id and returns the new imageId', async () => {
     const calls = mockFetch([
       {
-        match: (c) => c.url === UNRAID && (c.body ?? '').includes('id: \\"abc123\\"'),
-        respond: () => json({ errors: [{ message: 'not found' }] }),
-      },
-      {
         match: UNRAID,
-        respond: () => json({ data: { docker: { updateContainer: { id: 'docker:radarr' } } } }),
+        respond: () => json({ data: { docker: { updateContainer: { id: 'new-id', imageId: 'sha256:new', state: 'RUNNING' } } } }),
       },
     ]);
 
-    const out = (await updateDockerContainer.execute!(input, {})) as UpdateOutput;
+    const out = await update();
 
-    expect(out.success).toBe(true);
-    expect(out.message).toContain('id=docker:radarr');
-    expect(calls).toHaveLength(2);
+    expect(out).toMatchObject({ outcome: 'completed', success: true, newImageId: 'sha256:new' });
+    expect(calls).toHaveLength(1);
+    const body = JSON.parse(calls[0].body!);
+    expect(body.variables).toEqual({ id: 'abc123' });
+    expect(body.query).toContain('$id: PrefixedID!');
   });
 
-  it('reports every attempt when all ids fail', async () => {
+  it('does not retry with guessed ids when Unraid rejects the id', async () => {
+    const calls = mockFetch([{ match: UNRAID, respond: () => json({ errors: [{ message: 'Container abc123 not found' }] }) }]);
+
+    const out = await update();
+
+    expect(out).toMatchObject({ outcome: 'failed', success: false, error: 'Container abc123 not found' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("treats the proxy's 504 as still in progress, not as a failure", async () => {
+    // Unraid's nginx gives up after 60 s while update_container keeps running.
+    const calls = mockFetch([
+      { match: UNRAID, respond: () => new Response('<html>504 Gateway Time-out</html>', { status: 504 }) },
+    ]);
+
+    const out = await update();
+
+    expect(out.outcome).toBe('in_progress');
+    expect(out.success).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('treats a client timeout as still in progress', async () => {
+    UPDATE_MUTATION_TIMING.timeoutMs = 5;
+    mockFetch([
+      {
+        match: UNRAID,
+        respond: () => {
+          throw Object.assign(new Error('This operation was aborted'), { name: 'AbortError' });
+        },
+      },
+    ]);
+
+    const out = await update();
+
+    expect(out.outcome).toBe('in_progress');
+    expect(out.message).toContain('no response after');
+  });
+
+  it('fails fast when Unraid cannot be reached at all', async () => {
+    mockFetch([
+      {
+        match: UNRAID,
+        respond: () => {
+          throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+        },
+      },
+    ]);
+
+    const out = await update();
+
+    expect(out.outcome).toBe('failed');
+    expect(out.error).toContain('ECONNREFUSED');
+  });
+
+  it('reports a non-JSON error page as a failure', async () => {
     mockFetch([{ match: UNRAID, respond: () => new Response('<html>oops</html>', { status: 500 }) }]);
-    const out = (await updateDockerContainer.execute!(input, {})) as UpdateOutput;
-    expect(out.success).toBe(false);
-    expect(out.error?.split(' | ')).toHaveLength(3);
+    const out = await update();
+    expect(out.outcome).toBe('failed');
     expect(out.error).toContain('non-JSON response');
   });
 });
