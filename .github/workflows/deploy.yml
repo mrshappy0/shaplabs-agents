@@ -11,6 +11,7 @@ on:
       - 'pnpm-lock.yaml'
       - 'docker-compose.yml'
       - '.github/workflows/deploy.yml'
+  workflow_dispatch:
 
 jobs:
   build-and-deploy:
@@ -59,22 +60,23 @@ jobs:
           timeout: 2m
           retry: 3
 
-      - name: Configure SSH key
+      # On Tower this key is bound to a forced command
+      # (scripts/tower-deploy.sh, installed at
+      # /mnt/user/appdata/mastra-app/deploy.sh) with `restrict`: no shell,
+      # no forwarding, no file copy. All it can do is "deploy docker-compose.yml
+      # from main and restart mastra". Tower fetches the compose file from
+      # GitHub itself; nothing is uploaded from here.
+      - name: Deploy to Unraid
+        timeout-minutes: 10
+        env:
+          SSH_KEY: ${{ secrets.UNRAID_SSH_KEY }}
+          SSH_USER: ${{ secrets.UNRAID_SSH_USER }}
+          SSH_HOST: ${{ secrets.UNRAID_HOST }}
         run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.UNRAID_SSH_KEY }}" > ~/.ssh/id_ed25519
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-
-      # StrictHostKeyChecking=no is acceptable here because the connection
-      # travels over Tailscale's authenticated, encrypted overlay network.
-      - name: Deploy docker-compose.yml to Unraid
-        run: |
-          scp -o StrictHostKeyChecking=no \
-            docker-compose.yml \
-            ${{ secrets.UNRAID_SSH_USER }}@${{ secrets.UNRAID_HOST }}:/boot/config/plugins/compose.manager/projects/mastra-app/docker-compose.yml
-
-      - name: Pull new image & restart mastra
-        run: |
-          ssh -o StrictHostKeyChecking=no \
-            ${{ secrets.UNRAID_SSH_USER }}@${{ secrets.UNRAID_HOST }} \
-            "cd /boot/config/plugins/compose.manager/projects/mastra-app && docker compose pull mastra && docker compose up -d --no-deps mastra"
+          # Pin Tower's host key (public) instead of trusting first use.
+          echo 'tower ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGiXBlYspajOq/ROfq/1IkKEuEoYfpKqjZrMW89LmxUL' > ~/.ssh/known_hosts
+          ssh -o HostKeyAlias=tower -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            -o ConnectTimeout=30 "$SSH_USER@$SSH_HOST" deploy
