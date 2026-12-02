@@ -14,6 +14,8 @@ export interface ParsedVersion {
   major: number;
   minor: number;
   patch: number;
+  /** Further numeric parts, e.g. the build in 7.0.3.10918 → [10918]. */
+  build: number[];
   /** Anything after the numeric part, e.g. "rc1" or "beta.2". Empty when none. */
   rest: string;
 }
@@ -41,13 +43,14 @@ export function normalizeVersion(raw: string | null | undefined): string | null 
 export function parseVersion(raw: string | null | undefined): ParsedVersion | null {
   const v = normalizeVersion(raw);
   if (!v) return null;
-  const m = v.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.\d+)*(.*)$/);
+  const m = v.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?((?:\.\d+)*)(.*)$/);
   if (!m) return null;
   return {
     major: Number(m[1]),
     minor: Number(m[2] ?? 0),
     patch: Number(m[3] ?? 0),
-    rest: m[4].replace(/^[-.+]/, ''),
+    build: m[4] ? m[4].slice(1).split('.').map(Number) : [],
+    rest: m[5].replace(/^[-.+]/, ''),
   };
 }
 
@@ -56,13 +59,20 @@ export function isPrerelease(raw: string | null | undefined): boolean {
   return !!v && PRERELEASE.test(v);
 }
 
-/** -1 / 0 / 1 on major.minor.patch; null when either side is not a version. */
+/**
+ * -1 / 0 / 1 on major.minor.patch and any further build numbers
+ * (*arr apps ship 7.0.3.10912 → 7.0.3.10918); null when either side is not a version.
+ */
 export function compareVersions(a: string | null | undefined, b: string | null | undefined): number | null {
   const pa = parseVersion(a);
   const pb = parseVersion(b);
   if (!pa || !pb) return null;
-  for (const k of ['major', 'minor', 'patch'] as const) {
-    if (pa[k] !== pb[k]) return pa[k] < pb[k] ? -1 : 1;
+  const na = [pa.major, pa.minor, pa.patch, ...pa.build];
+  const nb = [pb.major, pb.minor, pb.patch, ...pb.build];
+  for (let i = 0; i < Math.max(na.length, nb.length); i++) {
+    const x = na[i] ?? 0;
+    const y = nb[i] ?? 0;
+    if (x !== y) return x < y ? -1 : 1;
   }
   return 0;
 }
@@ -103,6 +113,36 @@ export function newerChangelogSections(changelog: string, currentVersion: string
       return cmp === null || cmp > 0;
     })
     .map((s) => `## ${s.trim()}`);
+}
+
+/** Appended to a changelog section header when GitHub marks the release as a pre-release. */
+export const PRERELEASE_MARK = '[pre-release]';
+
+/**
+ * The part of a changelog ("## <tag> (<date>)[ [pre-release]]\n<body>" blocks)
+ * that is actually being installed: releases newer than `current` and no newer
+ * than `target`. Pre-releases are dropped unless the container follows a
+ * pre-release channel. An unknown bound is open. Returns "" when nothing is left.
+ */
+export function changelogBetween(
+  changelog: string,
+  current: string | null,
+  target: string | null,
+  allowPrerelease = false,
+): string {
+  return changelog
+    .split(/^## /m)
+    .filter((s) => s.trim())
+    .filter((s) => {
+      const header = s.split('\n', 1)[0];
+      const tag = header.split(/\s/, 1)[0];
+      if (!allowPrerelease && (header.includes(PRERELEASE_MARK) || isPrerelease(tag))) return false;
+      const afterCurrent = compareVersions(tag, current);
+      const upToTarget = compareVersions(tag, target);
+      return (afterCurrent === null || afterCurrent > 0) && (upToTarget === null || upToTarget <= 0);
+    })
+    .map((s) => `## ${s.trim()}`)
+    .join('\n\n');
 }
 
 export function findBreakingLines(text: string, max = 3): string[] {

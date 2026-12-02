@@ -119,6 +119,7 @@ describe('checkRegistryUpdates', () => {
       updateAvailable: true,
       localDigest: 'sha256:old',
       remoteDigest: 'sha256:new',
+      remoteVersion: null, // this registry mock serves no config blob
     });
     expect(calls[1].headers.authorization).toBe('Bearer t');
   });
@@ -320,5 +321,35 @@ describe('updateDockerContainer', () => {
     const out = await update();
     expect(out.outcome).toBe('failed');
     expect(out.error).toContain('non-JSON response');
+  });
+});
+
+describe('checkRegistryUpdates: version of the new image', () => {
+  beforeEach(() => resetRegistryState());
+
+  it('reads the app version from the new image config labels, and only for updates', async () => {
+    const calls = mockFetch([
+      { match: /ghcr\.io\/token/, respond: () => json({ token: 't' }) },
+      { match: 'https://ghcr.io/v2/hotio/radarr/manifests/latest', respond: () => json({ schemaVersion: 2, config: { digest: 'sha256:new' } }) },
+      { match: 'https://ghcr.io/v2/hotio/sonarr/manifests/latest', respond: () => json({ schemaVersion: 2, config: { digest: 'sha256:same' } }) },
+      {
+        match: 'https://ghcr.io/v2/hotio/radarr/blobs/sha256:new',
+        respond: () => json({ config: { Labels: { 'org.opencontainers.image.version': '7.0.3.10918' } } }),
+      },
+    ]);
+
+    const { results } = await checkRegistryUpdates.execute!(
+      {
+        containers: [
+          { image: 'ghcr.io/hotio/radarr', tag: 'latest', localImageId: 'sha256:old' },
+          { image: 'ghcr.io/hotio/sonarr', tag: 'latest', localImageId: 'sha256:same' },
+        ],
+      },
+      ctx,
+    ) as { results: Array<{ image: string; remoteVersion?: string | null }> };
+
+    expect(results.find((r) => r.image.endsWith('radarr'))!.remoteVersion).toBe('7.0.3.10918');
+    expect(results.find((r) => r.image.endsWith('sonarr'))!.remoteVersion).toBeNull();
+    expect(calls.filter((c) => c.url.includes('/blobs/'))).toHaveLength(1);
   });
 });

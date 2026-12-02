@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  changelogBetween,
   classifyUpdate,
   compareVersions,
   headline,
@@ -108,5 +109,31 @@ describe('headline', () => {
     expect(headline({ total: 42, safe: 0, reviewFirst: 0, skip: 0, errors: 0 })).toBe(
       'Checked 42/42: everything is up to date.',
     );
+  });
+});
+
+describe('build numbers and changelogBetween', () => {
+  it('compares *arr build numbers instead of calling them equal', () => {
+    expect(compareVersions('7.0.3.10912', '7.0.3.10918')).toBe(-1);
+    expect(compareVersions('v7.0.3.10918', '7.0.3.10918')).toBe(0);
+    expect(compareVersions('4.0.20', '4.0.20.0')).toBe(0);
+  });
+
+  const log = [
+    '## v7.1.0.10948 (2026-11-23) [pre-release]\n- BREAKING: new db',
+    '## v7.0.3.10918 (2026-11-16)\n- Fixed a crash',
+    '## v7.0.2.10888 (2026-11-08)\n- Older',
+  ].join('\n\n');
+
+  it('keeps only stable releases after current and up to the target', () => {
+    const out = changelogBetween(log, '7.0.2.10888', '7.0.3.10918');
+    expect(out).toContain('Fixed a crash');
+    expect(out).not.toContain('Older');
+    expect(out).not.toContain('BREAKING');
+  });
+
+  it('is empty for a same-version rebuild, and keeps pre-releases only on a pre-release channel', () => {
+    expect(changelogBetween(log, '7.0.3.10918', '7.0.3.10918')).toBe('');
+    expect(changelogBetween(log, '7.0.3.10918', null, true)).toContain('BREAKING');
   });
 });
