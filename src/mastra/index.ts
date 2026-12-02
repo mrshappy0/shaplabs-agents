@@ -9,6 +9,7 @@ import { inngest } from './inngest';
 import { createDiscordRouteHandler } from '../server/discord-route';
 import { startDiscordGateway } from '../server/discord-gateway';
 import { internalOnly } from '../server/internal-only';
+import { createStudioAuth } from '../server/studio-auth';
 import { dockerUpdateCycleWorkflow } from './workflows/docker-update-cycle-workflow';
 import { dockerApplyUpdatesWorkflow } from './workflows/docker-apply-updates-workflow';
 import { dockerCronWorkflow } from './workflows/docker-cron-workflow';
@@ -26,6 +27,9 @@ export const mastra = new Mastra({
     // dockerCronTestWorkflow
   },
   agents: { dockerClassifierAgent, dockerManagerAgent, watchdogAgent, monitorAgent },
+  // Studio has its own login (MASTRA_STUDIO_TOKEN); the API below keeps JWT auth.
+  // See src/server/studio-auth.ts for why.
+  studio: { auth: createStudioAuth() },
   server: {
     host: '0.0.0.0',
     studioBase: '/studio',
