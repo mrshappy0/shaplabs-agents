@@ -10,7 +10,7 @@
 #      (never from the caller, so a compromised workflow cannot inject
 #      volumes/privileged settings),
 #   2. validate it and check it only references the expected images,
-#   3. pull the mastra image and recreate the mastra container.
+#   3. pull images and bring the stack up (only changed services restart).
 # It reads no input and takes no arguments.
 
 set -euo pipefail
@@ -19,7 +19,7 @@ exec 2>&1
 REPO="mrshappy0/shaplabs-agents"
 PROJECT_DIR="/boot/config/plugins/compose.manager/projects/mastra-app"
 LOG="/mnt/user/appdata/mastra-app/deploy.log"
-ALLOWED_IMAGES='^(o0atomos0o/mastra-app:latest|inngest/inngest:latest)$'
+ALLOWED_IMAGES='^(o0atomos0o/mastra-app:latest|inngest/inngest:(latest|v[0-9]+\.[0-9]+\.[0-9]+))$'
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG"; }
 
@@ -54,7 +54,8 @@ fi
 
 install -m 600 -o root -g root "$tmp" "$PROJECT_DIR/docker-compose.yml"
 cd "$PROJECT_DIR"
-docker compose pull mastra
-docker compose up -d --no-deps mastra
-docker compose ps mastra
+# Whole stack: only services whose image or config changed are recreated.
+docker compose pull
+docker compose up -d --remove-orphans
+docker compose ps
 log "deploy finished: $(docker inspect -f '{{.Image}}' mastra)"

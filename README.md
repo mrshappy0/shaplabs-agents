@@ -119,7 +119,7 @@ See the [Register Discord slash commands](#register-discord-slash-commands) sect
 - `.github/workflows/ci.yml`: PR checks (see [Development workflow](#development-workflow)).
 - `.github/workflows/deploy.yml`: on push to `main` (or run manually), builds the amd64 image and pushes it to Docker Hub. It then joins the tailnet and SSHes to Tower to trigger the deploy.
   - **Tailscale login:** GitHub OIDC (workload identity federation), so no Tailscale secret is stored. Needs the repo variables `TS_OIDC_CLIENT_ID` and `TS_OIDC_AUDIENCE`, and a `tag:ci` tag in the tailnet policy.
-  - **SSH:** the `UNRAID_SSH_KEY` key is a forced command on Tower ([`scripts/tower-deploy.sh`](scripts/tower-deploy.sh), installed by hand at `/mnt/user/appdata/mastra-app/deploy.sh`). It can only fetch `docker-compose.yml` from `main`, check it uses the expected images, then pull and restart `mastra`. Tower's host key is pinned in the workflow.
+  - **SSH:** the `UNRAID_SSH_KEY` key is a forced command on Tower ([`scripts/tower-deploy.sh`](scripts/tower-deploy.sh), installed by hand at `/mnt/user/appdata/mastra-app/deploy.sh`). It can only fetch `docker-compose.yml` from `main`, check it uses the expected images, then pull and bring the stack up (only changed services restart). The script on Tower is updated by hand when `scripts/tower-deploy.sh` changes. Tower's host key is pinned in the workflow.
 
 Slash commands are still registered by hand (`make register-prod-guild`) when they change.
 
