@@ -100,7 +100,7 @@ async function schedule(
     agentLog('wake.send-failed', { agent, key, error });
     return { accepted: false, delayMinutes, clampedFrom, budgetLeft: budget.llmWakesLeft, note: `send failed: ${error}` };
   }
-  agentLog('wake.scheduled', { agent, key, at: at.toISOString(), delayMinutes, clampedFrom, reason: req.reason });
+  agentLog('wake.scheduled', { agent, key, due: at.toISOString(), delayMinutes, clampedFrom, reason: req.reason });
 
   return { accepted: true, scheduledFor: at.toISOString(), delayMinutes, clampedFrom, budgetLeft: budget.llmWakesLeft };
 }

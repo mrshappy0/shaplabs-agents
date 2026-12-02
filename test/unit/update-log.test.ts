@@ -57,3 +57,15 @@ describe('updateLog', () => {
     expect(() => updateLog('check.start')).not.toThrow();
   });
 });
+
+describe('appendLogLine', () => {
+  it("never lets a field overwrite the line's own time or event", async () => {
+    const { appendLogLine } = await import('../../src/utils/update-log');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    appendLogLine(path, 'agents', 'wake.scheduled', { at: '2099-01-01T00:00:00.000Z', event: 'x', due: 'later' });
+    const line = JSON.parse(readFileSync(path, 'utf8').trim());
+    expect(line.event).toBe('wake.scheduled');
+    expect(line.at).not.toBe('2099-01-01T00:00:00.000Z');
+    expect(line.due).toBe('later');
+  });
+});
