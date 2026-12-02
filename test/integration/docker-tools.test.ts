@@ -7,6 +7,7 @@ import {
   checkRegistryUpdates,
   listDockerContainers,
   updateDockerContainer,
+  resetRegistryState,
   UPDATE_MUTATION_TIMING,
   type CheckRegistryUpdatesOutput,
   type ListDockerContainersOutput,
@@ -96,6 +97,8 @@ describe('listDockerContainers', () => {
 });
 
 describe('checkRegistryUpdates', () => {
+  beforeEach(() => resetRegistryState());
+
   const check = async (containers: { image: string; tag: string; localImageId: string }[]) =>
     (await checkRegistryUpdates.execute!({ containers }, ctx)) as CheckRegistryUpdatesOutput;
 
@@ -149,6 +152,78 @@ describe('checkRegistryUpdates', () => {
     const { results } = await check([{ image: 'redis', tag: '7', localImageId: 'sha256:a' }]);
     expect(results[0].updateAvailable).toBe(false);
     expect(results[0].error).toContain('429');
+  });
+});
+
+describe('checkRegistryUpdates: Docker Hub quota', () => {
+  beforeEach(() => resetRegistryState());
+
+  const check = async (containers: { image: string; tag: string; localImageId: string }[]) =>
+    (await checkRegistryUpdates.execute!({ containers }, ctx)) as CheckRegistryUpdatesOutput;
+
+  const withDigest = (body: unknown, digest: string) =>
+    new Response(JSON.stringify(body), { status: 200, headers: { 'docker-content-digest': digest } });
+
+  it('uses a free HEAD and skips the counted GETs when the tag has not moved', async () => {
+    const calls = mockFetch([
+      { match: 'https://auth.docker.io/token', respond: () => json({ token: 't' }) },
+      {
+        method: 'HEAD',
+        match: 'https://registry-1.docker.io/v2/library/redis/manifests/7',
+        respond: () => new Response(null, { status: 200, headers: { 'docker-content-digest': 'sha256:index' } }),
+      },
+      {
+        method: 'GET',
+        match: 'https://registry-1.docker.io/v2/library/redis/manifests/7',
+        respond: () =>
+          withDigest(
+            { manifests: [{ digest: 'sha256:amd', mediaType: 'm', platform: { architecture: 'amd64', os: 'linux' } }] },
+            'sha256:index',
+          ),
+      },
+      {
+        method: 'GET',
+        match: 'https://registry-1.docker.io/v2/library/redis/manifests/sha256:amd',
+        respond: () => withDigest({ config: { digest: 'sha256:cfg' } }, 'sha256:amd'),
+      },
+    ]);
+    const gets = () => calls.filter((c) => c.method === 'GET' && c.url.includes('/manifests/')).length;
+
+    const first = await check([{ image: 'redis', tag: '7', localImageId: 'sha256:cfg' }]);
+    expect(first.results[0]).toMatchObject({ updateAvailable: false, remoteDigest: 'sha256:cfg' });
+    expect(gets()).toBe(2);
+
+    const second = await check([{ image: 'redis', tag: '7', localImageId: 'sha256:old' }]);
+    expect(second.results[0]).toMatchObject({ updateAvailable: true, remoteDigest: 'sha256:cfg' });
+    expect(gets()).toBe(2); // no new counted pulls
+  });
+
+  it('stops calling Docker Hub after a 429 instead of burning the quota Unraid needs', async () => {
+    const calls = mockFetch([
+      { match: 'https://auth.docker.io/token', respond: () => json({ token: 't' }) },
+      { method: 'HEAD', match: /registry-1\.docker\.io/, respond: () => new Response(null, { status: 200 }) },
+      {
+        method: 'GET',
+        match: /registry-1\.docker\.io/,
+        respond: () => new Response('{}', { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after': '600' } }),
+      },
+    ]);
+
+    const first = await check([{ image: 'redis', tag: '7', localImageId: 'sha256:a' }]);
+    expect(first.results[0].error).toContain('rate limit');
+    expect(first.results[0].updateAvailable).toBe(false);
+
+    const before = calls.filter((c) => c.url.includes('registry-1.docker.io')).length;
+    const second = await check([{ image: 'ollama/ollama', tag: 'latest', localImageId: 'sha256:b' }]);
+    expect(second.results[0].error).toContain('skipping Docker Hub checks');
+    expect(calls.filter((c) => c.url.includes('registry-1.docker.io')).length).toBe(before);
+  });
+
+  it('explains a container whose tag was re-pulled but not recreated, without any network call', async () => {
+    const calls = mockFetch([]);
+    const out = await check([{ image: 'sha256', tag: '0123abcd', localImageId: 'sha256:0123abcd' }]);
+    expect(out.results[0].error).toContain('not recreated');
+    expect(calls).toHaveLength(0);
   });
 });
 

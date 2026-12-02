@@ -289,6 +289,12 @@ export const APPLY_TIMING = {
   inProgressTimeoutMs: 15 * 60_000,
 };
 
+/**
+ * Containers with an update in progress in this process, across all apply runs.
+ * The process is long-lived (one mastra container), so an in-memory set is enough.
+ */
+const applying = new Set<string>();
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const applyOutcomeSchema = z.object({
@@ -416,6 +422,7 @@ const applyUpdatesStep = createStep({
   execute: async ({ inputData }) => {
     const { confirmed, skipped, dryRun } = inputData;
     const outcomes: ApplyOutcome[] = [];
+    const locked: z.infer<typeof skippedContainerSchema>[] = [];
 
     // Serial — intentional. Do NOT convert to Promise.all.
     for (const container of confirmed) {
@@ -429,6 +436,15 @@ const applyUpdatesStep = createStep({
         });
         continue;
       }
+      // Another run (cron auto-apply, a button, chat) is already updating it.
+      if (applying.has(container.containerName)) {
+        locked.push({
+          containerName: container.containerName,
+          reason: 'Already being updated by another run; skipped so it is not updated twice.',
+        });
+        continue;
+      }
+      applying.add(container.containerName);
       try {
         outcomes.push(await applyOne(container));
       } catch (err) {
@@ -439,10 +455,17 @@ const applyUpdatesStep = createStep({
           previousImageId: container.localDigest,
           expectedImageId: container.remoteDigest,
         });
+      } finally {
+        applying.delete(container.containerName);
       }
     }
 
-    return { outcomes, skipped, confirmedCount: confirmed.length, dryRun };
+    return {
+      outcomes,
+      skipped: [...skipped, ...locked],
+      confirmedCount: confirmed.length - locked.length,
+      dryRun,
+    };
   },
 });
 

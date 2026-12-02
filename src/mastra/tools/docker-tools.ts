@@ -408,9 +408,101 @@ async function getRegistryToken(tokenUrl: string): Promise<string> {
   return data.token;
 }
 
+// ── Registry economy ─────────────────────────────────────────────────────────
+//
+// Docker Hub counts every GET on /v2/<repo>/manifests/<ref> against the pull
+// rate limit (anonymous: 100/hour per public IP, shared with Unraid's own
+// image pulls). HEAD requests are free. So:
+//   1. HEAD the tag to learn its manifest digest (free).
+//   2. Manifests are content-addressed, so the config digest behind a manifest
+//      digest never changes: cache it. An unchanged tag then costs 0 pulls.
+//   3. Only GET when the tag points somewhere new.
+//   4. After a 429, stop calling Docker Hub until the limit window passes,
+//      so the bot doesn't use up the quota Unraid needs to pull updates.
+
+const MANIFEST_ACCEPT = [
+  'application/vnd.oci.image.index.v1+json',
+  'application/vnd.docker.distribution.manifest.list.v2+json',
+  'application/vnd.oci.image.manifest.v1+json',
+  'application/vnd.docker.distribution.manifest.v2+json',
+].join(', ');
+
+const CONFIG_CACHE_MAX = 2000;
+/** `${registryUrl}/${repo}@${manifestDigest}` → image config digest. */
+const configDigestCache = new Map<string, string>();
+
+function cacheConfig(key: string, configDigest: string): void {
+  if (configDigestCache.size >= CONFIG_CACHE_MAX) {
+    const oldest = configDigestCache.keys().next().value;
+    if (oldest !== undefined) configDigestCache.delete(oldest);
+  }
+  configDigestCache.set(key, configDigest);
+}
+
+/** Epoch ms until which Docker Hub calls are skipped after a 429. */
+let dockerHubBlockedUntil = 0;
+
+export class RegistryRateLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RegistryRateLimitError';
+  }
+}
+
+const isDockerHub = (registryUrl: string) => registryUrl.includes('docker.io');
+
+function noteRateLimit(registryUrl: string, res: Response): never {
+  if (isDockerHub(registryUrl)) {
+    const retryAfter = Number(res.headers.get('retry-after'));
+    const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 60 * 60 * 1000;
+    dockerHubBlockedUntil = Date.now() + waitMs;
+  }
+  throw new RegistryRateLimitError(
+    `${isDockerHub(registryUrl) ? 'Docker Hub' : registryUrl} pull rate limit reached (HTTP 429); ` +
+      'skipped so the quota is left for Unraid. Setting DOCKERHUB_USERNAME/DOCKERHUB_TOKEN raises the limit.',
+  );
+}
+
+/** Test hook: forget cached digests and any Docker Hub cool-down. */
+export function resetRegistryState(): void {
+  configDigestCache.clear();
+  dockerHubBlockedUntil = 0;
+}
+
+/** HEAD a manifest reference; returns its digest, or null when the registry doesn't say. */
+async function headManifestDigest(registryUrl: string, repo: string, ref: string, token: string): Promise<string | null> {
+  try {
+    const res = await fetch(`${registryUrl}/v2/${repo}/manifests/${ref}`, {
+      method: 'HEAD',
+      headers: { Authorization: `Bearer ${token}`, Accept: MANIFEST_ACCEPT },
+    });
+    if (res.status === 429) noteRateLimit(registryUrl, res);
+    if (!res.ok) return null;
+    return res.headers.get('docker-content-digest');
+  } catch (err) {
+    if (err instanceof RegistryRateLimitError) throw err;
+    return null; // HEAD is only an optimisation; fall back to GET
+  }
+}
+
+async function getManifest(registryUrl: string, repo: string, ref: string, token: string, accept: string) {
+  const res = await fetch(`${registryUrl}/v2/${repo}/manifests/${ref}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: accept },
+  });
+  if (res.status === 429) noteRateLimit(registryUrl, res);
+  if (!res.ok) throw new Error(`Manifest fetch failed: ${res.status} ${res.statusText}`);
+  return {
+    digest: res.headers.get('docker-content-digest'),
+    body: (await res.json()) as {
+      config?: { digest: string };
+      manifests?: Array<{ digest: string; platform?: { architecture: string; os: string }; mediaType: string }>;
+    },
+  };
+}
+
 /**
- * Fetch the image config digest from the registry for a given tag.
- * Handles both single-arch manifests and multi-arch manifest lists.
+ * Fetch the image config digest (what Docker reports as the local imageId) for
+ * a tag. Handles single-arch manifests and multi-arch indexes (linux/amd64).
  */
 async function getRemoteConfigDigest(
   registryUrl: string,
@@ -418,60 +510,47 @@ async function getRemoteConfigDigest(
   tag: string,
   token: string,
 ): Promise<string> {
-  const manifestUrl = `${registryUrl}/v2/${repo}/manifests/${tag}`;
-  const acceptHeaders = [
-    'application/vnd.oci.image.index.v1+json',
-    'application/vnd.docker.distribution.manifest.list.v2+json',
-    'application/vnd.oci.image.manifest.v1+json',
-    'application/vnd.docker.distribution.manifest.v2+json',
-  ].join(', ');
-
-  const res = await fetch(manifestUrl, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: acceptHeaders,
-    },
-  });
-
-  if (!res.ok) throw new Error(`Manifest fetch failed: ${res.status} ${res.statusText}`);
-
-  const manifest = (await res.json()) as {
-    schemaVersion: number;
-    mediaType?: string;
-    config?: { digest: string };
-    manifests?: Array<{
-      digest: string;
-      platform?: { architecture: string; os: string };
-      mediaType: string;
-    }>;
-  };
-
-  // Single-arch manifest — config.digest is the image config hash = imageId
-  if (manifest.config?.digest) {
-    return manifest.config.digest;
+  if (isDockerHub(registryUrl) && Date.now() < dockerHubBlockedUntil) {
+    const mins = Math.ceil((dockerHubBlockedUntil - Date.now()) / 60_000);
+    throw new RegistryRateLimitError(
+      `Docker Hub pull rate limit reached earlier; skipping Docker Hub checks for about ${mins} more min.`,
+    );
   }
 
-  // Multi-arch manifest list — find the amd64/linux entry
-  if (manifest.manifests?.length) {
-    const amd64 = manifest.manifests.find(
-      (m) => m.platform?.architecture === 'amd64' && m.platform?.os === 'linux',
-    );
-    const target = amd64 ?? manifest.manifests[0];
+  const key = (digest: string) => `${registryUrl}/${repo}@${digest}`;
 
-    // Fetch platform-specific manifest to get config.digest
-    const platRes = await fetch(`${registryUrl}/v2/${repo}/manifests/${target.digest}`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json',
-      },
-    });
+  // 1. Free: which manifest does the tag point to right now?
+  const tagDigest = await headManifestDigest(registryUrl, repo, tag, token);
+  if (tagDigest && configDigestCache.has(key(tagDigest))) return configDigestCache.get(key(tagDigest))!;
 
-    if (!platRes.ok) throw new Error(`Platform manifest fetch failed: ${platRes.status}`);
+  // 2. Changed (or unknown): read it.
+  const top = await getManifest(registryUrl, repo, tag, token, MANIFEST_ACCEPT);
+  const topDigest = tagDigest ?? top.digest;
 
-    const platManifest = (await platRes.json()) as { config?: { digest: string } };
-    if (platManifest.config?.digest) {
-      return platManifest.config.digest;
+  if (top.body.config?.digest) {
+    if (topDigest) cacheConfig(key(topDigest), top.body.config.digest);
+    return top.body.config.digest;
+  }
+
+  if (top.body.manifests?.length) {
+    const amd64 = top.body.manifests.find((m) => m.platform?.architecture === 'amd64' && m.platform?.os === 'linux');
+    const target = amd64 ?? top.body.manifests[0];
+
+    let config = configDigestCache.get(key(target.digest));
+    if (!config) {
+      const plat = await getManifest(
+        registryUrl,
+        repo,
+        target.digest,
+        token,
+        'application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json',
+      );
+      config = plat.body.config?.digest;
+      if (!config) throw new Error('Could not extract config digest from platform manifest');
+      cacheConfig(key(target.digest), config);
     }
+    if (topDigest) cacheConfig(key(topDigest), config);
+    return config;
   }
 
   throw new Error('Could not extract config digest from manifest');
@@ -514,6 +593,20 @@ export const checkRegistryUpdates = createTool({
 
     const results = await Promise.all(
       batch.map(async ({ image, tag, localImageId }) => {
+        // Docker lists a container's image as a bare id ("sha256:…") when its
+        // tag has since been pulled to a newer image but the container wasn't
+        // recreated. There is no repository to check in that case.
+        if (/^sha256$/i.test(image) || /^sha256:/i.test(image)) {
+          return {
+            image,
+            tag,
+            updateAvailable: false,
+            localDigest: localImageId,
+            error:
+              'The container runs an image whose tag has since moved (a newer image was pulled but the ' +
+              'container was not recreated). Update or recreate it from the Unraid Docker tab.',
+          };
+        }
         try {
           const { registryUrl, tokenUrl, repo } = parseRegistry(image);
           const token = await getRegistryToken(tokenUrl);
@@ -600,7 +693,7 @@ export const resolveVersionFromDigest = createTool({
             !/-beta/i.test(name) &&
             !/-alpha/i.test(name),
         )
-        .slice(0, 15); // check at most 15 recent semver tags
+        .slice(0, 10); // check at most 10 recent semver tags (each new one can cost a Docker Hub pull)
 
       const token = await getRegistryToken(tokenUrl);
 
@@ -612,8 +705,9 @@ export const resolveVersionFromDigest = createTool({
           if (configDigest === localDigest) {
             return { resolvedVersion: semverTag, checkedTags };
           }
-        } catch {
-          // skip this tag and try the next
+        } catch (err) {
+          // Out of quota: stop rather than burn more pulls. Otherwise try the next tag.
+          if (err instanceof RegistryRateLimitError) break;
         }
       }
 
