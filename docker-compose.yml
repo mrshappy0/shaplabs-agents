@@ -59,7 +59,9 @@ services:
       net.unraid.docker.icon: "/boot/config/plugins/compose.manager/projects/mastra-app/mastra.png"
       net.unraid.docker.webui: "http://[IP]:[PORT:4111]/studio"
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:4111/health"]
+      # 127.0.0.1, not localhost: in the Alpine image localhost resolves to ::1
+      # first, but Mastra listens on IPv4 only (0.0.0.0) -> "connection refused".
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4111/health"]
       interval: 30s
       timeout: 10s
       retries: 3
