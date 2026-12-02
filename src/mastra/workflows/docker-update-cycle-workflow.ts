@@ -102,6 +102,7 @@ export const dockerReportSchema = z.object({
     fallbackAssessment: z.string().optional().describe("Best-effort assessment using runningVersion vs GitHub releases when registry failed"),
   })).describe("Containers that could not be registry-checked — listed separately so nothing is silently missed"),
   upToDate: z.array(z.string()).describe("Names of containers confirmed up to date — kept as a flat list to avoid noise"),
+  discordMessageId: z.string().optional().describe("The Discord message the report was posted as, if any"),
 });
 
 export type DockerReport = z.infer<typeof dockerReportSchema>;
@@ -985,8 +986,8 @@ const classifyUpdatesStep = createStep({
 // dependency on the LLM agent reliably calling the apply workflow — which it
 // fails to do when reviewFirst containers are also present.
 //
-// Fire-and-forget: the apply workflow has its own Discord notification step,
-// so results appear in the channel once preflight → apply → verify completes.
+// Fire-and-forget: the apply workflow adds its results to the report's Discord
+// message once preflight → apply → verify completes.
 
 const autoApplySafeUpdatesStep = createStep({
   id: 'auto-apply-safe-updates',
@@ -1007,6 +1008,7 @@ const autoApplySafeUpdatesStep = createStep({
           inputData: {
             containers: inputData.safeToUpdate.map(c => ({ containerName: c.containerName })),
             dryRun: false,
+            reportMessageId: inputData.discordMessageId,
           },
         }).catch(err => {
           console.error('[docker-update-cycle-workflow] auto-apply failed:', err);
@@ -1023,13 +1025,21 @@ const autoApplySafeUpdatesStep = createStep({
 
 const notifyDiscordStep = createStep({
   id: 'notify-discord',
-  description: 'Posts the final update report to Discord via webhook. Pass-through — the report is returned unchanged as the workflow output.',
+  description:
+    'Posts the update report to Discord (runs before auto-apply so the apply results can be added to the ' +
+    'same message). A Discord failure is logged and never blocks the updates.',
   inputSchema: dockerReportSchema,
   outputSchema: dockerReportSchema,
   execute: async ({ inputData, getInitData }) => {
     const { notify = 'always' } = (getInitData() ?? {}) as { notify?: NotifyMode | 'never' };
-    if (notify !== 'never') await notifyUpdateReport(inputData, notify);
-    return inputData;
+    if (notify === 'never') return inputData;
+    try {
+      const id = await notifyUpdateReport(inputData, notify);
+      return id ? { ...inputData, discordMessageId: id } : inputData;
+    } catch (err) {
+      console.error('[docker-update-cycle-workflow] posting the report to Discord failed:', err);
+      return inputData;
+    }
   },
 });
 
@@ -1066,6 +1076,6 @@ export const dockerUpdateCycleWorkflow = createWorkflow({
   .then(resolveRunningVersionsStep)
   .then(fetchChangelogsStep)
   .then(classifyUpdatesStep)
-  .then(autoApplySafeUpdatesStep)
   .then(notifyDiscordStep)
+  .then(autoApplySafeUpdatesStep)
   .commit();

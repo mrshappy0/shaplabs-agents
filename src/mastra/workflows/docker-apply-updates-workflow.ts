@@ -129,6 +129,7 @@ const preflightCheckStep = createStep({
   inputSchema: z.object({
     containers: z.array(updateCandidateSchema),
     dryRun: z.boolean().optional(),
+    reportMessageId: z.string().optional(),
   }),
   outputSchema: z.object({
     confirmed: z.array(confirmedContainerSchema),
@@ -562,8 +563,9 @@ const notifyDiscordStep = createStep({
   description: 'Posts the apply-updates report to Discord via webhook. Pass-through — the report is returned unchanged as the workflow output.',
   inputSchema: applyUpdatesReportSchema,
   outputSchema: applyUpdatesReportSchema,
-  execute: async ({ inputData }) => {
-    await notifyApplyReport(inputData);
+  execute: async ({ inputData, getInitData }) => {
+    const { reportMessageId } = (getInitData() ?? {}) as { reportMessageId?: string };
+    await notifyApplyReport(inputData, reportMessageId);
     return inputData;
   },
 });
@@ -590,6 +592,10 @@ export const dockerApplyUpdatesWorkflow = createWorkflow({
       .boolean()
       .optional()
       .describe('When true, runs preflight and verification but skips all Unraid mutations. Defaults to false.'),
+    reportMessageId: z
+      .string()
+      .optional()
+      .describe("The check report's Discord message; the results are added to it instead of posted separately."),
   }),
   outputSchema: applyUpdatesReportSchema,
 })
