@@ -201,4 +201,20 @@ describe('dockerApplyUpdatesWorkflow (live mutations, mocked Unraid)', () => {
     expect(report.skipped[0].reason).toContain('no Unraid template');
     expect(calls.filter(isMutation)).toHaveLength(0);
   });
+
+  it('never updates the same container twice when two runs overlap', async () => {
+    // e.g. the daily auto-apply and an Apply button click at the same time.
+    const calls = mockFetch(
+      fakeUnraid([{ id: 'a1', name: 'ollama', image: 'ollama/ollama:latest', imageId: 'sha256:old' }], { ollama: '504' }, 5),
+    );
+
+    const [a, b] = await Promise.all([run(['ollama']), run(['ollama'])]);
+
+    expect(calls.filter(isMutation)).toHaveLength(1);
+    const reports = [a, b];
+    expect(reports.filter((r) => r.succeeded.length === 1)).toHaveLength(1);
+    const other = reports.find((r) => r.succeeded.length === 0)!;
+    expect(other.skipped.map((s) => s.reason).join(' ')).toContain('Already being updated');
+    expect(other.summary.requested).toBe(1);
+  });
 });
