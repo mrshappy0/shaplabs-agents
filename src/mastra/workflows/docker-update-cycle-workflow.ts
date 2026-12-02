@@ -34,9 +34,11 @@ import {
   changelogBetween,
   classifyUpdate,
   compareVersions,
+  describeDays,
   headline,
   isPrerelease,
   normalizeVersion,
+  rebuildDaysFromEnv,
   reviewAlwaysFromEnv,
 } from '../../utils/update-rules';
 
@@ -831,6 +833,8 @@ const classifyUpdatesStep = createStep({
     };
 
     // ── 1. Rules ──
+    const rebuildDays = rebuildDaysFromEnv();
+    const now = new Date();
     const decided = needsUpdateWithChangelogs.map((c) => {
       // What will be installed: the new image's own version label beats
       // GitHub's latest release (which can run ahead of, or behind, the image).
@@ -859,6 +863,20 @@ const classifyUpdatesStep = createStep({
               changelog,
               reviewAlways,
             });
+      // Rebuild-only updates wait for a rebuild day (default Sunday).
+      if (cls.bucket !== 'skip' && rebuild && !rebuildDays.includes(now.getDay())) {
+        return {
+          c,
+          currentVersion,
+          latestVersion,
+          cls: {
+            bucket: 'skip' as const,
+            reasons: [`Rebuild only (app version unchanged); rebuilds are applied on ${describeDays(rebuildDays)}.`],
+          },
+          rebuild,
+          changelog,
+        };
+      }
       return { c, currentVersion, latestVersion, cls, rebuild, changelog };
     });
 

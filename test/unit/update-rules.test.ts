@@ -152,3 +152,14 @@ describe('app version labels and Jackett notes', () => {
     expect(removedJackettIndexers(notes)).toEqual(['periodical', 'bytepeer']);
   });
 });
+
+describe('rebuild days', () => {
+  it('defaults to Sunday and accepts day lists or "daily"', async () => {
+    const { rebuildDaysFromEnv, describeDays } = await import('../../src/utils/update-rules');
+    expect(rebuildDaysFromEnv(undefined)).toEqual([0]);
+    expect(rebuildDaysFromEnv('Sat, sunday')).toEqual([0, 6]);
+    expect(rebuildDaysFromEnv('daily')).toHaveLength(7);
+    expect(rebuildDaysFromEnv('nonsense')).toEqual([0]);
+    expect(describeDays([0, 6])).toBe('Sundays, Saturdays');
+  });
+});
