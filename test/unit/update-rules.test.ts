@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import {
+  classifyUpdate,
+  compareVersions,
+  headline,
+  isStatefulImage,
+  newerChangelogSections,
+  normalizeVersion,
+  reviewAlwaysFromEnv,
+} from '../../src/utils/update-rules';
+
+describe('normalizeVersion', () => {
+  it.each([
+    ['v1.2.3', '1.2.3'],
+    ['10.10.7ubu2404-ls75', '10.10.7'],
+    ['5.2.6.8376-ls123', '5.2.6.8376'],
+    ['version-5.2.6.8376', '5.2.6.8376'],
+    ['release-4.0.1', '4.0.1'],
+    ['1.36.1-r0', '1.36.1'],
+    ['latest', 'latest'],
+  ])('%s → %s', (raw, expected) => {
+    expect(normalizeVersion(raw)).toBe(expected);
+  });
+
+  it('compares linuxserver build strings against upstream tags', () => {
+    expect(compareVersions('10.10.7ubu2404-ls75', 'v10.11.2')).toBe(-1);
+    expect(compareVersions('10.10.7ubu2404-ls75', 'v10.10.7')).toBe(0);
+    expect(compareVersions('latest', 'v1.0.0')).toBeNull();
+  });
+});
+
+describe('classifyUpdate', () => {
+  const base = { containerName: 'radarr', image: 'ghcr.io/hotio/radarr', tag: 'latest', currentVersion: null, latestVersion: null };
+
+  it('treats a patch bump with clean notes as safe', () => {
+    const c = classifyUpdate({ ...base, currentVersion: '5.2.6', latestVersion: 'v5.2.7', changelog: '## v5.2.7 (2026-11-30)\n- Fixed a crash' });
+    expect(c.bucket).toBe('safe');
+  });
+
+  it('asks for review on a major bump', () => {
+    const c = classifyUpdate({ ...base, currentVersion: '5.2.6', latestVersion: 'v6.0.0' });
+    expect(c.bucket).toBe('reviewFirst');
+    expect(c.reasons[0]).toContain('Major version bump 5 → 6');
+  });
+
+  it('asks for review on a 0.x minor bump', () => {
+    expect(classifyUpdate({ ...base, currentVersion: '0.17.3', latestVersion: '0.18.0' }).bucket).toBe('reviewFirst');
+    expect(classifyUpdate({ ...base, currentVersion: '0.17.3', latestVersion: '0.17.7' }).bucket).toBe('safe');
+  });
+
+  it('skips a pre-release unless the user runs a pre-release tag', () => {
+    expect(classifyUpdate({ ...base, latestVersion: 'v2.0.0-rc1' }).bucket).toBe('skip');
+    expect(classifyUpdate({ ...base, tag: 'nightly', latestVersion: 'v2.0.0-rc1' }).bucket).not.toBe('skip');
+  });
+
+  it('flags explicit breaking-change notes, but only in releases newer than the running one', () => {
+    const changelog = [
+      '## v5.3.0 (2026-11-30)\n- BREAKING: config moved to /config/app.yml',
+      '## v5.2.0 (2026-10-01)\n- Breaking change: old thing (already installed)',
+    ].join('\n\n');
+    const c = classifyUpdate({ ...base, currentVersion: '5.2.0', latestVersion: 'v5.3.0', changelog });
+    expect(c.bucket).toBe('reviewFirst');
+    expect(c.reasons).toHaveLength(1);
+    expect(c.reasons[0]).toContain('config moved');
+  });
+
+  it('does not treat routine "removed"/"deprecated" wording as breaking', () => {
+    const c = classifyUpdate({
+      ...base,
+      currentVersion: '1.0.0',
+      latestVersion: '1.0.1',
+      changelog: '## v1.0.1 (2026-11-30)\n- Removed unused translations\n- Deprecated an internal helper',
+    });
+    expect(c.bucket).toBe('safe');
+  });
+
+  it('always asks for review on database images', () => {
+    expect(isStatefulImage('ghcr.io/immich-app/postgres')).toBe(true);
+    expect(isStatefulImage('lscr.io/linuxserver/mariadb')).toBe(true);
+    expect(isStatefulImage('bitnami/redis')).toBe(true);
+    expect(isStatefulImage('ghcr.io/hotio/radarr')).toBe(false);
+    expect(classifyUpdate({ ...base, containerName: 'mariadb', image: 'lscr.io/linuxserver/mariadb' }).bucket).toBe('reviewFirst');
+  });
+
+  it('honours DOCKER_UPDATE_REVIEW_ALWAYS', () => {
+    const reviewAlways = reviewAlwaysFromEnv(' Immich , jellyfin');
+    expect(reviewAlways).toEqual(['immich', 'jellyfin']);
+    const c = classifyUpdate({ ...base, containerName: 'Jellyfin', image: 'lscr.io/linuxserver/jellyfin', reviewAlways });
+    expect(c.bucket).toBe('reviewFirst');
+  });
+
+  it('treats an unversioned floating-tag rebuild as safe', () => {
+    expect(classifyUpdate(base)).toMatchObject({ bucket: 'safe' });
+  });
+});
+
+describe('newerChangelogSections', () => {
+  it('keeps everything when the running version is unknown', () => {
+    expect(newerChangelogSections('## v2 (x)\na\n\n## v1 (y)\nb', null)).toHaveLength(2);
+  });
+});
+
+describe('headline', () => {
+  it('summarises counts', () => {
+    expect(headline({ total: 42, safe: 2, reviewFirst: 1, skip: 0, errors: 1 })).toBe(
+      'Checked 41/42: 2 safe updates, 1 to review. 1 could not be checked.',
+    );
+    expect(headline({ total: 42, safe: 0, reviewFirst: 0, skip: 0, errors: 0 })).toBe(
+      'Checked 42/42: everything is up to date.',
+    );
+  });
+});

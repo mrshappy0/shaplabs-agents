@@ -44,6 +44,7 @@ Fill in `.env`. Every variable is described below.
 |---|---|
 | `DOCKERHUB_USERNAME` | Docker Hub username. |
 | `DOCKERHUB_TOKEN` | Access token from [hub.docker.com/settings/security](https://hub.docker.com/settings/security). Prevents `401 Unauthorized` on anonymous pulls for some images. |
+| `DOCKER_UPDATE_REVIEW_ALWAYS` | Optional. Comma-separated container names that always need approval in Discord, even for patch updates (e.g. `immich,homeassistant`). |
 
 ### Discord bot
 

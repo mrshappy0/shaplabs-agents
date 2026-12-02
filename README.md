@@ -5,7 +5,7 @@ A [Mastra](https://mastra.ai/) AI agent that manages Docker container updates on
 ## What it does
 
 - **Checks for Docker updates** — queries the Unraid GraphQL API, checks Docker Hub / GHCR registries, fetches GitHub release notes
-- **Classifies each update** — an LLM agent reads changelogs and decides: `safeToUpdate` (auto-applies), `reviewFirst` (needs your approval), or `skip` (pre-release/draft)
+- **Classifies each update** with fixed rules: `safeToUpdate` (auto-applies), `reviewFirst` (needs your approval: major bumps, databases, breaking-change notes) or `skip` (pre-releases, containers without an Unraid template). An LLM summarises changelogs and can flag concerns, which only ever move an update to `reviewFirst`
 - **Posts results to Discord** — colour-coded embeds with per-container approval buttons for anything flagged for review
 - **Listens to your messages** — you can have a natural language conversation with the agent directly in the Discord channel; it remembers the last check and can apply updates on your say-so
 - **Runs on a schedule** — Inngest cron fires daily at 12:00 PM MST; safe updates apply automatically, review items appear in Discord waiting for you
@@ -67,7 +67,7 @@ src/
     index.ts                    # Mastra instance, routes, gateway startup
     storage.ts                  # LibSQL (SQLite) storage adapter
     agents/
-      docker-classifier-agent.ts  # Classifies update risk from changelogs (no tools)
+      docker-classifier-agent.ts  # Summarises changelogs, flags concerns (no tools)
       docker-manager-agent.ts     # Chat agent: orchestrates check + apply workflows
     workflows/
       docker-update-cycle-workflow.ts   # Check: list → registry → changelog → classify → auto-apply safe
