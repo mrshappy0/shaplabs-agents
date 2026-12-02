@@ -268,9 +268,16 @@ The app writes two local files at the project root:
 | File | Description |
 |---|---|
 | `mastra.db` | SQLite database (LibSQL). Stores agent memory threads, traces, and workflow state. |
-| `discord-pending.json` | Pending approval state for review-first containers. Entries expire after 24 hours. |
+| `discord-pending.json` | Pending approval state for review-first containers. Entries expire after 7 days. |
+| `logs/docker-updates.log` | Update run log (JSON lines): each check's decisions, registry request counts and rate limits, and each container's apply result. Rotates itself at 1 MB and keeps 5 files. Override with `UPDATE_LOG_PATH`. |
 
-Both are safe to delete to reset state. They are gitignored.
+All are safe to delete to reset state. They are gitignored.
+
+In Docker these live in `/data`, i.e. `/mnt/user/appdata/mastra/` on Tower. The same events are printed to `docker logs mastra` as `[docker-update] ...` lines, but those are lost whenever the container is recreated (every deploy), so the file is the one to read for past runs:
+
+```bash
+tail -n 50 /mnt/user/appdata/mastra/logs/docker-updates.log
+```
 
 ---
 

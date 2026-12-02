@@ -44,6 +44,7 @@ import {
 } from '../tools/docker-tools';
 import { notifyApplyReport } from '../../utils/discord-tools';
 import { busyReason } from '../../utils/app-checks';
+import { updateLog } from '../../utils/update-log';
 
 // Minimal execution context for calling a tool's `execute` directly from a
 // workflow step — see the note in docker-update-cycle-workflow.ts.
@@ -137,6 +138,10 @@ const preflightCheckStep = createStep({
     dryRun: z.boolean(),
   }),
   execute: async ({ inputData }) => {
+    updateLog('apply.start', {
+      containers: inputData.containers.map((c) => c.containerName),
+      dryRun: inputData.dryRun ?? false,
+    });
     const { containers, dryRun = false } = inputData;
 
     // Fetch the live container list so we have current imageId values
@@ -454,8 +459,17 @@ const applyUpdatesStep = createStep({
         continue;
       }
       applying.add(container.containerName);
+      const started = Date.now();
+      updateLog('apply.container.start', { container: container.containerName, image: `${container.image}:${container.tag}` });
       try {
-        outcomes.push(await applyOne(container));
+        const outcome = await applyOne(container);
+        outcomes.push(outcome);
+        updateLog('apply.container.done', {
+          container: container.containerName,
+          result: outcome.result,
+          seconds: Math.round((Date.now() - started) / 1000),
+          message: outcome.message,
+        });
       } catch (err) {
         outcomes.push({
           containerName: container.containerName,
@@ -565,7 +579,19 @@ const notifyDiscordStep = createStep({
   outputSchema: applyUpdatesReportSchema,
   execute: async ({ inputData, getInitData }) => {
     const { reportMessageId } = (getInitData() ?? {}) as { reportMessageId?: string };
-    await notifyApplyReport(inputData, reportMessageId);
+    updateLog('apply.done', {
+      dryRun: inputData.dryRun,
+      headline: inputData.summary.headline,
+      updated: inputData.succeeded.map((c) => c.containerName),
+      failed: inputData.failed.map((c) => `${c.containerName}: ${c.error ?? c.message}`),
+      skipped: inputData.skipped.map((c) => `${c.containerName}: ${c.reason}`),
+    });
+    try {
+      await notifyApplyReport(inputData, reportMessageId);
+    } catch (err) {
+      updateLog('apply.discord-failed', { error: err instanceof Error ? err.message : String(err) });
+      throw err;
+    }
     return inputData;
   },
 });

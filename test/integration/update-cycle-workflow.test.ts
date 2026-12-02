@@ -6,10 +6,12 @@
  * escalate safe → reviewFirst. It can't drop, invent or downgrade anything.
  */
 import { Mastra } from '@mastra/core/mastra';
+import { readFileSync, rmSync } from 'node:fs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dockerClassifierAgent } from '../../src/mastra/agents/docker-classifier-agent';
 import { APPLY_TIMING, dockerApplyUpdatesWorkflow } from '../../src/mastra/workflows/docker-apply-updates-workflow';
 import { dockerUpdateCycleWorkflow, type DockerReport } from '../../src/mastra/workflows/docker-update-cycle-workflow';
+import { updateLogPath } from '../../src/utils/update-log';
 import { json, mockFetch, registryRoutes, unraidContainersResponse } from '../helpers/fetch-mock';
 
 const UNRAID = process.env.UNRAID_API_URL!;
@@ -110,6 +112,31 @@ describe('dockerUpdateCycleWorkflow classification', () => {
     const prompt = String(generate.mock.calls[0][0]);
     expect(prompt).toContain('"radarr"');
     expect(prompt).not.toContain('"mastra"');
+  });
+
+  it('writes the run to the update log: start, one decision per update, and the result', async () => {
+    mockFetch(routes());
+    vi.spyOn(dockerClassifierAgent, 'generate').mockResolvedValue({ object: { items: [] } } as never);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const logFile = updateLogPath();
+    rmSync(logFile, { force: true });
+
+    await runCheck();
+
+    const events = readFileSync(logFile, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(events.map((e) => e.event)).toEqual([
+      'check.start',
+      'check.decision',
+      'check.decision',
+      'check.decision',
+      'check.decision',
+      'check.done',
+      'check.posted',
+    ]);
+    expect(events.find((e) => e.container === 'radarr')).toMatchObject({ bucket: 'safe', current: '5.2.6', target: '5.2.7' });
+    const done = events.find((e) => e.event === 'check.done')!;
+    expect(done).toMatchObject({ safe: ['radarr'], skip: ['mastra'] });
+    expect(done['registry ghcr.io']).toMatch(/^\d+ requests$/);
   });
 
   it('lets an LLM concern escalate safe → reviewFirst', async () => {

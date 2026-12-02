@@ -1,4 +1,5 @@
 import { createTool } from '@mastra/core/tools';
+import { updateLog } from '../../utils/update-log';
 import { z } from 'zod';
 
 // ---------------------------------------------------------------------------
@@ -421,7 +422,9 @@ async function getRegistryToken(tokenUrl: string): Promise<string> {
     headers['Authorization'] = `Basic ${creds}`;
   }
 
+  countRequest(tokenUrl);
   const res = await fetch(tokenUrl, { headers });
+  if (res.status === 429) noteRateLimit(new URL(tokenUrl).origin, res);
   if (!res.ok) throw new Error(`Token request failed: ${res.status} ${res.statusText}`);
   const data = (await res.json()) as { token: string };
   return data.token;
@@ -470,15 +473,51 @@ export class RegistryRateLimitError extends Error {
 
 const isDockerHub = (registryUrl: string) => registryUrl.includes('docker.io');
 
+function registryName(registryUrl: string): string {
+  if (isDockerHub(registryUrl)) return 'Docker Hub';
+  if (registryUrl.includes('ghcr.io')) return "GitHub's registry (ghcr.io)";
+  return registryUrl.replace(/^https?:\/\//, '');
+}
+
+// Requests per registry host during the current check, logged with every
+// check so rate-limit problems can be traced to bursts (or ruled out).
+const registryRequests = new Map<string, { requests: number; rateLimited: number }>();
+
+function countRequest(url: string, rateLimited = false): void {
+  const host = new URL(url).host;
+  const s = registryRequests.get(host) ?? { requests: 0, rateLimited: 0 };
+  if (rateLimited) s.rateLimited++;
+  else s.requests++;
+  registryRequests.set(host, s);
+}
+
+/** Registry request counts since the last call, e.g. { "ghcr.io": "62 requests, 3 rate-limited" }. */
+export function takeRegistryStats(): Record<string, string> {
+  const out = Object.fromEntries(
+    [...registryRequests].map(([host, s]) => [host, `${s.requests} requests${s.rateLimited ? `, ${s.rateLimited} rate-limited` : ''}`]),
+  );
+  registryRequests.clear();
+  return out;
+}
+
 function noteRateLimit(registryUrl: string, res: Response): never {
+  const retryAfter = Number(res.headers.get('retry-after'));
+  countRequest(res.url || registryUrl, true);
+  updateLog('registry.rate-limited', {
+    registry: new URL(registryUrl).host,
+    status: res.status,
+    retryAfterS: Number.isFinite(retryAfter) ? retryAfter : undefined,
+    limit: res.headers.get('ratelimit-limit') ?? res.headers.get('x-ratelimit-limit') ?? undefined,
+    remaining: res.headers.get('ratelimit-remaining') ?? res.headers.get('x-ratelimit-remaining') ?? undefined,
+    requestsThisCheck: registryRequests.get(new URL(registryUrl).host)?.requests,
+  });
   if (isDockerHub(registryUrl)) {
-    const retryAfter = Number(res.headers.get('retry-after'));
     const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 60 * 60 * 1000;
     dockerHubBlockedUntil = Date.now() + waitMs;
   }
   throw new RegistryRateLimitError(
-    `${isDockerHub(registryUrl) ? 'Docker Hub' : registryUrl} pull rate limit reached (HTTP 429); ` +
-      'skipped so the quota is left for Unraid. Setting DOCKERHUB_USERNAME/DOCKERHUB_TOKEN raises the limit.',
+    `${registryName(registryUrl)} rate limit reached (HTTP 429); skipped so the quota is left for Unraid.` +
+      (isDockerHub(registryUrl) ? ' Setting DOCKERHUB_USERNAME/DOCKERHUB_TOKEN raises the limit.' : ''),
   );
 }
 
@@ -499,6 +538,7 @@ async function getRemoteImageVersion(
   const key = `${registryUrl}/${repo}@${configDigest}`;
   if (imageVersionCache.has(key)) return imageVersionCache.get(key)!;
   try {
+    countRequest(registryUrl);
     const res = await fetch(`${registryUrl}/v2/${repo}/blobs/${configDigest}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -526,6 +566,7 @@ export function resetRegistryState(): void {
 /** HEAD a manifest reference; returns its digest, or null when the registry doesn't say. */
 async function headManifestDigest(registryUrl: string, repo: string, ref: string, token: string): Promise<string | null> {
   try {
+    countRequest(registryUrl);
     const res = await fetch(`${registryUrl}/v2/${repo}/manifests/${ref}`, {
       method: 'HEAD',
       headers: { Authorization: `Bearer ${token}`, Accept: MANIFEST_ACCEPT },
@@ -540,6 +581,7 @@ async function headManifestDigest(registryUrl: string, repo: string, ref: string
 }
 
 async function getManifest(registryUrl: string, repo: string, ref: string, token: string, accept: string) {
+  countRequest(registryUrl);
   const res = await fetch(`${registryUrl}/v2/${repo}/manifests/${ref}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: accept },
   });
