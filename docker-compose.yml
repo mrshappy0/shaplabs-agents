@@ -2,7 +2,7 @@
 #   tailscale funnel --bg 4111
 #
 # This exposes https://<hostname>.<tailnet>.ts.net to the internet so Discord
-# can POST interactions to /api/discord. Tailscale runs on the Unraid host and
+# can POST interactions to /discord. Tailscale runs on the Unraid host and
 # forwards to the mastra container's published port 4111.
 #
 # --bg makes the funnel persist across reboots as a background service.
@@ -22,7 +22,7 @@ services:
       - "--port"
       - "8288"
       - "-u"
-      - "http://mastra:4111/api/inngest"
+      - "http://mastra:4111/inngest"
       - "--no-discovery"
       - "--poll-interval"
       - "5"

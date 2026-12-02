@@ -21,7 +21,7 @@ async function signedRequest(payload: unknown, { tamper = false } = {}) {
     await crypto.subtle.sign('Ed25519', keys.privateKey, new TextEncoder().encode(timestamp + body)),
   );
   if (tamper) sig[0] ^= 0xff;
-  const raw = new Request('http://localhost/api/discord', {
+  const raw = new Request('http://localhost/discord', {
     method: 'POST',
     headers: {
       'X-Signature-Ed25519': Buffer.from(sig).toString('hex'),
@@ -45,7 +45,7 @@ function fakeMastra() {
 /** Let setImmediate-scheduled background handlers run. */
 const flush = () => new Promise((r) => setTimeout(r, 20));
 
-describe('POST /api/discord', () => {
+describe('POST /discord', () => {
   it('answers PING with PONG when the signature is valid', async () => {
     const handler = createDiscordRouteHandler(fakeMastra().mastra);
     const res = await handler(await signedRequest({ type: 1 }));

@@ -1,5 +1,5 @@
 /**
- * Discord Interactions Route Handler  ( /api/discord )
+ * Discord Interactions Route Handler  ( /discord )
  *
  * Registered as a custom Mastra API route. Discord POSTs every slash command
  * and button click here. We verify the Ed25519 signature (required by Discord),

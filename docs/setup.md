@@ -123,7 +123,7 @@ Each bot only responds to its configured `DISCORD_CHANNEL_ID`, so even if both b
 
 Once Tailscale Funnel is running (next section), set the **Interactions Endpoint URL** in the Discord Developer Portal:
 
-- **General Information → Interactions Endpoint URL**: `https://<your-funnel-hostname>/api/discord`
+- **General Information → Interactions Endpoint URL**: `https://<your-funnel-hostname>/discord`
 
 Discord will send a verification ping — the server must be running for this to succeed.
 
@@ -163,7 +163,7 @@ Inngest drives the daily cron schedule and handles durable workflow execution.
 npm install -g inngest-cli
 
 # Start the Inngest dev server (keep this running alongside Mastra)
-npx inngest-cli@latest dev -u http://localhost:4111/api/inngest
+npx inngest-cli@latest dev -u http://localhost:4111/inngest
 ```
 
 The Inngest dev server UI opens at [http://localhost:8288](http://localhost:8288). You can inspect function runs, trigger workflows manually, and see cron schedules here.
@@ -184,7 +184,7 @@ Three processes need to be running:
 
 ```bash
 # Terminal 1 — Inngest dev server
-npx inngest-cli@latest dev -u http://localhost:4111/api/inngest
+npx inngest-cli@latest dev -u http://localhost:4111/inngest
 
 # Terminal 2 — Mastra (starts the agent server + Discord gateway WebSocket)
 pnpm dev
@@ -329,7 +329,7 @@ This gives you a stable public URL like `https://<unraid-hostname>.<tailnet>.ts.
 In the Discord Developer Portal → your Unraid app → **General Information → Interactions Endpoint URL**:
 
 ```
-https://<unraid-tailscale-hostname>:8443/api/discord
+https://<unraid-tailscale-hostname>:8443/discord
 ```
 
 Discord sends a verification ping — the stack must be running for it to succeed.

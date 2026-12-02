@@ -27,21 +27,23 @@ export const mastra = new Mastra({
     auth: new MastraJwtAuth({
       secret: process.env.MASTRA_JWT_SECRET!,
       public: [
-        '/api/discord',   // Ed25519 signature-verified by Discord
-        '/api/inngest',   // Internal Docker network only
+        '/discord',       // Ed25519 signature-verified by Discord
+        '/inngest',       // Internal Docker network only
         '/studio/*',      // Studio SPA + static assets
         '/studio',        // Studio root
       ],
       protected: ['/api/*'],
     }),
+    // Custom routes must live outside `/api` (reserved for built-in Mastra
+    // routes since Mastra 1.x; the server refuses to start otherwise).
     apiRoutes: [
       {
-        path: '/api/inngest',
+        path: '/inngest',
         method: 'ALL' as const,
         createHandler: async ({ mastra }: { mastra: Mastra }) => serve({ mastra, inngest }),
       },
       {
-        path: '/api/discord',
+        path: '/discord',
         method: 'POST' as const,
         createHandler: async ({ mastra }: { mastra: Mastra }) => createDiscordRouteHandler(mastra),
       },

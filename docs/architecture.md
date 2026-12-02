@@ -16,7 +16,7 @@ Discord Channel
     │                                          dockerUpdateCycleWorkflow  dockerApplyUpdatesWorkflow
     │
     ├─ User clicks /docker-check ──┐
-    │                              │   Discord POSTs to Tailscale Funnel (/api/discord)
+    │                              │   Discord POSTs to Tailscale Funnel (/discord)
     ├─ User clicks approval button─┤        │
     │                              ▼        ▼
     │                         discord-route.ts  (verifies Ed25519 sig)
@@ -49,7 +49,7 @@ Inngest cron (daily 18:00 UTC)
 
 ### Flow 2: `/docker-check` slash command
 
-1. Discord POSTs to `https://<funnel>/api/discord`
+1. Discord POSTs to `https://<funnel>/discord`
 2. `discord-route.ts` verifies the Ed25519 signature (required by Discord)
 3. Responds immediately with a deferred message (Discord requires a response within 3 seconds)
 4. Fires `handleDockerCheck` in `setImmediate` (fire-and-forget)
@@ -64,7 +64,7 @@ Inngest cron (daily 18:00 UTC)
 
 ### Flow 3: User clicks an approval button
 
-1. Discord POSTs the button interaction to `/api/discord`
+1. Discord POSTs the button interaction to `/discord`
 2. `discord-route.ts` decodes the `custom_id`: `apply_one:{runId}:{containerName}` or `apply_all:{runId}`
 3. Looks up the pending state from `discord-pending.json` using `runId`
 4. Fires `dockerApplyUpdatesWorkflow` for the selected container(s)
@@ -103,8 +103,8 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 
 | Concern | How it's handled |
 |---|---|
-| Discord interaction authenticity | Ed25519 signature verified on every POST to `/api/discord` using `DISCORD_PUBLIC_KEY` |
-| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>` except `/api/discord` and `/api/inngest`. Studio is served at `/studio` (public SPA, but API calls still need the token). |
+| Discord interaction authenticity | Ed25519 signature verified on every POST to `/discord` using `DISCORD_PUBLIC_KEY` |
+| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>` `/discord` and `/inngest` are custom routes outside `/api` (Mastra reserves `/api/*` for its built-in routes) and are public: Discord requests are signature-verified, and Inngest is only reachable on the internal Docker network. Studio is served at `/studio` (public SPA, but API calls still need the token). |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
 | Discord pending state | `discord-pending.json` stored locally; entries expire after 24h; `runId` is a timestamp-based opaque ID |

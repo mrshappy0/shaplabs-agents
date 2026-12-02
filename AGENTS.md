@@ -33,12 +33,12 @@ Three processes must run simultaneously:
 
 ```bash
 # Terminal 1 — Inngest dev server (cron + workflow runner)
-npx inngest-cli@latest dev -u http://localhost:4111/api/inngest
+npx inngest-cli@latest dev -u http://localhost:4111/inngest
 
 # Terminal 2 — Mastra (agent server + Discord Gateway WebSocket)
 pnpm dev
 
-# Terminal 3 — Tailscale Funnel (exposes /api/discord to Discord's servers)
+# Terminal 3 — Tailscale Funnel (exposes /discord to Discord's servers)
 tailscale funnel 4111
 ```
 

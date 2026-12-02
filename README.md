@@ -21,7 +21,7 @@ cp .env.example .env
 # edit .env — see docs/setup.md for what each var does
 
 # 3. Start the Inngest dev server (separate terminal)
-npx inngest-cli@latest dev -u http://localhost:4111/api/inngest
+npx inngest-cli@latest dev -u http://localhost:4111/inngest
 
 # 4. Start Mastra
 pnpm dev
@@ -137,7 +137,7 @@ A `Dockerfile` and `docker-compose.yml` are included. Inngest runs as a sidecar 
 3. Put your secrets in `/mnt/user/appdata/mastra-app/secrets.env` (root-only, `chmod 600`). Keep them off the flash drive. See [docs/setup.md](docs/setup.md#running-on-unraid-docker-compose).
 4. Start the stack
 5. Enable Tailscale Funnel on Unraid: `tailscale funnel --bg --https=8443 4111`
-6. Set the Discord **Interactions Endpoint URL** to `https://<unraid-tailscale-hostname>:8443/api/discord`
+6. Set the Discord **Interactions Endpoint URL** to `https://<unraid-tailscale-hostname>:8443/discord`
 
 See [docs/setup.md](docs/setup.md#running-on-unraid-docker-compose) for the full guide.
 
