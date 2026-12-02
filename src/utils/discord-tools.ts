@@ -15,8 +15,8 @@
 import type { z } from 'zod';
 import type { dockerReportSchema } from '../mastra/workflows/docker-update-cycle-workflow';
 import type { applyUpdatesReportSchema } from '../mastra/workflows/docker-apply-updates-workflow';
-import { postMessage, buildApprovalComponents } from './discord-bot';
-import { savePending, pruneExpired } from './discord-pending';
+import { postMessage, buildApprovalComponents, MAX_APPROVAL_BUTTONS } from './discord-bot';
+import { savePending, pruneExpired, findLivePending } from './discord-pending';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -60,22 +60,37 @@ async function send(embed: DiscordEmbed, components?: object[]): Promise<void> {
 
 // ── Update-check report formatter ─────────────────────────────────────────────
 
+export type NotifyMode = 'always' | 'actionable';
+
 /**
  * Posts the update-check embed to Discord.
  *
- * Colour logic:
- *   green  = nothing actionable (even if there are digest-pin rebuilds)
- *   yellow = review-first containers need user approval
- *   red    = registry errors
+ * Colour: green = nothing to approve, yellow = review-first updates, red = registry errors.
  *
- * Compose pin updates are intentionally excluded from Discord — they're too
- * noisy. They remain in the structured workflow output for the agent.
+ * Review-first updates that already have a live approval at the same target
+ * version are listed but get no new buttons, so the daily check doesn't post
+ * the same approval prompt every day. A new version re-prompts (and the older
+ * buttons for that container stop working).
  *
- * If review-first containers exist, a follow-up message with approval buttons
- * is posted and the pending state is saved to SQLite for later lookup.
+ * mode "actionable" (the daily cron) posts nothing when there is nothing new:
+ * no safe updates being applied, no new review-first updates and no errors.
+ * mode "always" (/docker-check) always posts.
+ *
+ * Returns whether anything was posted.
  */
-export async function notifyUpdateReport(report: DockerReport): Promise<void> {
+export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode = 'always'): Promise<boolean> {
   const { summary, safeToUpdate, reviewFirst, registryErrors, skip } = report;
+
+  pruneExpired();
+  const newReview = reviewFirst.filter((c) => {
+    const live = findLivePending(c.containerName);
+    return !live || live.latestVersion !== c.latestVersion;
+  });
+  const waitingReview = reviewFirst.filter((c) => !newReview.includes(c));
+
+  if (mode === 'actionable' && safeToUpdate.length === 0 && newReview.length === 0 && registryErrors.length === 0) {
+    return false;
+  }
 
   let color = COLOR_GREEN;
   if (registryErrors.length > 0) color = COLOR_RED;
@@ -87,17 +102,22 @@ export async function notifyUpdateReport(report: DockerReport): Promise<void> {
     const lines = safeToUpdate
       .map(c => `• **${c.containerName}** \`${c.currentVersion}\` → \`${c.latestVersion}\`\n  ${c.changesSummary}`)
       .join('\n');
-    fields.push({ name: `🟢 Safe to Update (${safeToUpdate.length})`, value: trunc(lines) });
+    fields.push({ name: `🟢 Updating now (${safeToUpdate.length})`, value: trunc(lines) });
   }
 
-  if (reviewFirst.length > 0) {
-    const lines = reviewFirst
+  if (newReview.length > 0) {
+    const lines = newReview
       .map(c => {
         const warns = c.warnings.map(w => `  ⚠ ${w}`).join('\n');
         return `• **${c.containerName}** \`${c.currentVersion}\` → \`${c.latestVersion}\`\n${warns}`;
       })
       .join('\n');
-    fields.push({ name: `🟡 Review First (${reviewFirst.length})`, value: trunc(lines) });
+    fields.push({ name: `🟡 Review First (${newReview.length})`, value: trunc(lines) });
+  }
+
+  if (waitingReview.length > 0) {
+    const lines = waitingReview.map(c => `• **${c.containerName}** → \`${c.latestVersion}\``).join('\n');
+    fields.push({ name: `⏳ Still waiting for approval (${waitingReview.length})`, value: trunc(lines) });
   }
 
   if (skip.length > 0) {
@@ -119,13 +139,12 @@ export async function notifyUpdateReport(report: DockerReport): Promise<void> {
     timestamp: summary.checkedAt,
   });
 
-  // If there are review-first containers, post a follow-up with approval buttons
-  // and persist the pending state so button clicks can retrieve these containers later.
-  if (reviewFirst.length > 0) {
+  // Approval buttons only for review-first updates that aren't already waiting.
+  if (newReview.length > 0) {
     const runId = `run-${Date.now()}`;
     const ch = channelId();
 
-    const pending = reviewFirst.map(c => ({
+    const pending = newReview.map(c => ({
       containerName: c.containerName,
       currentVersion: c.currentVersion,
       latestVersion: c.latestVersion,
@@ -133,20 +152,25 @@ export async function notifyUpdateReport(report: DockerReport): Promise<void> {
     }));
 
     savePending(runId, ch, pending);
-    pruneExpired();
 
+    const shown = Math.min(pending.length, MAX_APPROVAL_BUTTONS);
+    const more = pending.length > shown
+      ? ` Only ${shown} buttons fit; **Apply All** covers all ${pending.length}.`
+      : '';
     await send(
       {
         title: '🟡 Approval Required',
         description:
           'The containers below need manual review before updating. ' +
           'Click to apply individual containers or use **Apply All**. ' +
-          `This prompt expires in **24 hours** (run \`${runId}\`).`,
+          `These buttons work for **7 days** or until a newer check replaces them.${more}`,
         color: COLOR_YELLOW,
       },
       buildApprovalComponents(runId, pending),
     );
   }
+
+  return true;
 }
 
 // ── Apply-updates report formatter ────────────────────────────────────────────

@@ -54,6 +54,7 @@ Fill in `.env`. Every variable is described below.
 | `DISCORD_APP_ID` | Application ID from the Discord Developer Portal **General Information** page. |
 | `DISCORD_PUBLIC_KEY` | Public Key from **General Information** — used to verify interaction signatures. |
 | `DISCORD_CHANNEL_ID` | Right-click the target channel in Discord → **Copy Channel ID**. The bot posts here and listens for messages. |
+| `DISCORD_APPROVER_IDS` | Optional but recommended. Comma-separated Discord user ids allowed to click the **Apply** buttons (Developer Mode → right-click your name → **Copy User ID**). Unset means anyone who can see the channel can approve updates. |
 
 ### Mastra
 
