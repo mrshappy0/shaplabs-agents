@@ -27,6 +27,7 @@ export type ListDockerContainersOutput = {
     status: string;
     autoStart?: boolean;
     sourceUrl: string | null;
+    templatePath: string | null;
   }>;
   totalCount: number;
   error?: string;
@@ -81,6 +82,11 @@ export const listDockerContainers = createTool({
         status: z.string(),
         autoStart: z.boolean().optional(),
         sourceUrl: z.string().nullable().describe('GitHub URL from org.opencontainers.image.source label — often points to the Docker packaging repo, not the upstream app'),
+        templatePath: z.string().nullable().describe(
+          'Path of the Unraid (dockerMan) template this container was created from. ' +
+          'null means the container has no template (e.g. it belongs to a compose stack) and ' +
+          'Unraid cannot update it.',
+        ),
       }),
     ),
     totalCount: z.number(),
@@ -114,6 +120,7 @@ export const listDockerContainers = createTool({
             status
             autoStart
             labels
+            templatePath
           }
         }
       }
@@ -149,6 +156,7 @@ export const listDockerContainers = createTool({
               status: string;
               autoStart: boolean;
               labels: Record<string, string> | null;
+              templatePath?: string | null;
             }>;
           };
         };
@@ -221,6 +229,7 @@ export const listDockerContainers = createTool({
             status: c.status,
             autoStart: c.autoStart,
             sourceUrl,
+            templatePath: c.templatePath ?? null,
           };
         });
 
@@ -833,17 +842,54 @@ export function extractBreakingChanges(body: string, version: string): string[] 
 // ---------------------------------------------------------------------------
 
 /**
- * Triggers Unraid to pull the latest image for a container and restart it
- * via mutation { docker { updateContainer(id: PrefixedID) } }.
+ * How long to wait for the updateContainer mutation before giving up on the
+ * HTTP response. Unraid runs the update synchronously (pull, stop, remove,
+ * recreate), so a large image can take minutes. Mutable so tests can shrink it.
+ */
+export const UPDATE_MUTATION_TIMING = { timeoutMs: 15 * 60_000 };
+
+/**
+ * What happened to an updateContainer call:
+ *   - completed:   Unraid answered without errors. This does NOT prove the
+ *                  container was updated: Unraid's update_container script exits
+ *                  0 even when the pull fails or the container has no template.
+ *                  Callers must check that the container's imageId changed.
+ *   - in_progress: we stopped waiting (client timeout, or the 504 that Unraid's
+ *                  nginx returns after 60 s), but Unraid keeps updating in the
+ *                  background. Callers must poll for the new imageId.
+ *   - failed:      Unraid rejected the request (GraphQL error, auth, 4xx/5xx).
+ *                  Nothing was started.
+ */
+export type UpdateOutcome = 'completed' | 'in_progress' | 'failed';
+
+export type UpdateDockerContainerOutput = {
+  containerName: string;
+  outcome: UpdateOutcome;
+  success: boolean;
+  message: string;
+  /** imageId of the container Unraid returned, when the mutation completed. */
+  newImageId?: string;
+  error?: string;
+};
+
+const UPDATE_CONTAINER_MUTATION =
+  'mutation UpdateContainer($id: PrefixedID!) { docker { updateContainer(id: $id) { id imageId state } } }';
+
+/**
+ * Asks Unraid to update a container via
+ * `mutation { docker { updateContainer(id: PrefixedID!) } }`.
  *
- * HTTP 400 from GraphQL means the query is syntactically malformed — most
- * commonly caused by including a selection set on a scalar return or omitting
- * one on an object return. We try both forms to handle either case.
+ * Unraid looks the container up by its exact id (the `id` field from the
+ * containers query), so we send only that. There is no fallback to other id
+ * shapes: they never match, and retrying while the first update is still
+ * running in the background starts overlapping updates.
  */
 export const updateDockerContainer = createTool({
   id: 'update-docker-container',
   description:
     'Updates a Docker container on Unraid via the GraphQL docker.updateContainer mutation. ' +
+    'The result outcome is completed, in_progress (still running on Unraid) or failed. ' +
+    'Even "completed" must be confirmed by checking that the container imageId changed. ' +
     'Requires UNRAID_API_URL and UNRAID_API_KEY.',
   inputSchema: z.object({
     containerId: z.string().describe(
@@ -859,17 +905,20 @@ export const updateDockerContainer = createTool({
   }),
   outputSchema: z.object({
     containerName: z.string(),
-    success: z.boolean(),
+    outcome: z.enum(['completed', 'in_progress', 'failed']),
+    success: z.boolean().describe('True when Unraid accepted the update (completed or in_progress).'),
     message: z.string(),
+    newImageId: z.string().optional(),
     error: z.string().optional(),
   }),
-  execute: async ({ containerId, containerName, image, tag, dryRun }) => {
+  execute: async ({ containerId, containerName, image, tag, dryRun }): Promise<UpdateDockerContainerOutput> => {
     const apiUrl = process.env.UNRAID_API_URL;
     const apiKey = process.env.UNRAID_API_KEY;
 
     if (!apiUrl || !apiKey) {
       return {
         containerName,
+        outcome: 'failed',
         success: false,
         message: 'Missing UNRAID_API_URL or UNRAID_API_KEY environment variable.',
         error: 'Missing UNRAID_API_URL or UNRAID_API_KEY',
@@ -879,84 +928,76 @@ export const updateDockerContainer = createTool({
     if (dryRun) {
       return {
         containerName,
+        outcome: 'completed',
         success: true,
-        message:
-          `[dry-run] Would call: mutation { docker { updateContainer(id: "${containerId}") { id names state status } } } ` +
-          `(image=${image}:${tag})`,
+        message: `[dry-run] Would call docker.updateContainer(id: "${containerId}") (image=${image}:${tag})`,
       };
     }
 
-    const MUTATION_TIMEOUT_MS = 30_000;
-
-    const post = async (query: string) => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), MUTATION_TIMEOUT_MS);
-      try {
-        const res = await fetch(apiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-          body: JSON.stringify({ query }),
-          signal: controller.signal,
-        });
-        const text = await res.text();
-        let body: { data?: unknown; errors?: { message: string }[] } = {};
-        try {
-          body = JSON.parse(text) as typeof body;
-        } catch {
-          // Non-JSON response (e.g. Unraid HTML error page) — surface the raw text
-          return { ok: false, status: res.status, body, rawText: text.slice(0, 500) };
-        }
-        return { ok: res.ok, status: res.status, body, rawText: undefined };
-      } finally {
-        clearTimeout(timer);
-      }
-    };
-
-    // Inline the ID directly (no variables) — the schema uses PrefixedID, not ID,
-    // so $id: ID! variable declarations are rejected with HTTP 400.
-    // Confirmed via curl: returns DockerContainer! so object selection set is required.
-    // The raw `id` from the containers query IS the PrefixedID on this Unraid version.
-    const idCandidates = [containerId, `docker:${containerName}`, containerName];
-    const attempts: string[] = [];
-
-    for (const id of idCandidates) {
-      const query = `mutation { docker { updateContainer(id: "${id}") { id names state status } } }`;
-      try {
-        const { ok, status, body, rawText } = await post(query);
-
-        if (rawText !== undefined) {
-          // Unraid returned non-JSON — log the raw body so we can diagnose it
-          attempts.push(`id=${id} → HTTP ${status}, non-JSON response: ${rawText}`);
-          continue;
-        }
-
-        if (!ok) {
-          attempts.push(`id=${id} → HTTP ${status}`);
-          continue;
-        }
-
-        if (body.errors?.length) {
-          attempts.push(`id=${id} → ${body.errors.map(e => e.message).join('; ')}`);
-          continue;
-        }
-
-        return {
-          containerName,
-          success: true,
-          message: `✓ Updated "${containerName}" via docker.updateContainer (id=${id}).`,
-        };
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        attempts.push(`id=${id} → ${e instanceof Error && e.name === 'AbortError' ? `timed out after ${MUTATION_TIMEOUT_MS / 1000}s` : msg}`);
-      }
-    }
-
-    return {
+    const failed = (error: string): UpdateDockerContainerOutput => ({
       containerName,
+      outcome: 'failed',
       success: false,
-      message: `docker.updateContainer failed for "${containerName}": ${attempts.join(' | ')}`,
-      error: attempts.join(' | '),
-    };
+      message: `Unraid rejected the update for "${containerName}": ${error}`,
+      error,
+    });
+    const inProgress = (why: string): UpdateDockerContainerOutput => ({
+      containerName,
+      outcome: 'in_progress',
+      success: true,
+      message: `Update of "${containerName}" is still running on Unraid (${why}).`,
+    });
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), UPDATE_MUTATION_TIMING.timeoutMs);
+    try {
+      const res = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+        body: JSON.stringify({ query: UPDATE_CONTAINER_MUTATION, variables: { id: containerId } }),
+        signal: controller.signal,
+      });
+
+      // Unraid's nginx proxies /graphql with the default 60 s read timeout, so a
+      // long pull surfaces as a 504 (or 502) while the update carries on.
+      if (res.status === 504 || res.status === 502) {
+        return inProgress(`HTTP ${res.status} from Unraid's proxy; the update continues in the background`);
+      }
+
+      const text = await res.text();
+      let body: { data?: { docker?: { updateContainer?: { imageId?: string } } }; errors?: { message: string }[] };
+      try {
+        body = JSON.parse(text) as typeof body;
+      } catch {
+        return failed(`HTTP ${res.status}, non-JSON response: ${text.slice(0, 200)}`);
+      }
+
+      if (body.errors?.length) return failed(body.errors.map((e) => e.message).join('; '));
+      if (!res.ok) return failed(`HTTP ${res.status}`);
+
+      return {
+        containerName,
+        outcome: 'completed',
+        success: true,
+        message: `Unraid finished updating "${containerName}".`,
+        newImageId: body.data?.docker?.updateContainer?.imageId,
+      };
+    } catch (e) {
+      if (e instanceof Error && e.name === 'AbortError') {
+        return inProgress(`no response after ${Math.round(UPDATE_MUTATION_TIMING.timeoutMs / 1000)} s`);
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      // Could not connect at all: nothing was started.
+      const code = (e as { cause?: { code?: string } })?.cause?.code;
+      if (code && ['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH'].includes(code)) {
+        return failed(`could not reach Unraid (${code})`);
+      }
+      // The connection dropped after the request went out: Unraid may be
+      // updating. Report in_progress so the caller checks the container.
+      return inProgress(`request error: ${msg}`);
+    } finally {
+      clearTimeout(timer);
+    }
   },
 });
 

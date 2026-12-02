@@ -70,6 +70,8 @@ export interface FakeContainer {
   imageId: string; // sha256:...
   state?: string;
   labels?: Record<string, string> | null;
+  /** Unraid template path. Defaults to a dockerMan template; pass null for compose-managed containers. */
+  templatePath?: string | null;
 }
 
 export function unraidContainersResponse(containers: FakeContainer[]): Response {
@@ -85,6 +87,10 @@ export function unraidContainersResponse(containers: FakeContainer[]): Response 
           status: 'Up 2 days',
           autoStart: true,
           labels: c.labels ?? {},
+          templatePath:
+            c.templatePath === undefined
+              ? `/boot/config/plugins/dockerMan/templates-user/my-${c.name}.xml`
+              : c.templatePath,
         })),
       },
     },
