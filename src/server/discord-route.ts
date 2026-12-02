@@ -7,7 +7,7 @@
  *
  * Interaction types handled:
  *   1 — PING               (signature verification health check from Discord)
- *   2 — APPLICATION_COMMAND   /docker-check
+ *   2 — APPLICATION_COMMAND   /docker-check, /clear, /agents
  *   3 — MESSAGE_COMPONENT   apply_one:{runId}:{containerName}
  *                           apply_all:{runId}
  *
@@ -27,6 +27,11 @@ import { editInteractionResponse, followupMessage, clearChannelMessages } from '
 import { gatewayThreadId } from './discord-gateway';
 import { Memory } from '@mastra/memory';
 import { storage } from '../mastra/storage';
+import { AGENT_IDS, AGENTS, isAgentId, type AgentId } from '../autonomy/config';
+import { setPaused } from '../autonomy/budget';
+import { readStore } from '../autonomy/state';
+import { refreshPresence, renderStatus } from '../autonomy/presence';
+import { resumeWatches, WATCHDOG } from '../autonomy/watchdog';
 
 // Single Memory instance used only for thread management in this route
 const memory = new Memory({ storage });
@@ -267,6 +272,38 @@ async function handleDockerCheck(
   }
 }
 
+/**
+ * /agents [action] [agent]: status (anyone), pause / resume (approvers only).
+ * Answers straight away from the local state file; no LLM.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function handleAgentsCommand(interaction: any): Promise<string> {
+  const options: { name: string; value: string }[] = interaction?.data?.options ?? [];
+  const action = options.find((o) => o.name === 'action')?.value ?? 'status';
+  const target = options.find((o) => o.name === 'agent')?.value ?? 'all';
+
+  if (action === 'status') return renderStatus(readStore());
+
+  if (!isApprover(interaction)) return "🚫 You're not on the list of people who can pause or resume agents.";
+  const ids: AgentId[] = target === 'all' ? AGENT_IDS : isAgentId(target) ? [target] : [];
+  if (ids.length === 0) return `Unknown agent \`${target}\`.`;
+
+  const paused = action === 'pause';
+  const notes: string[] = [];
+  for (const id of ids) {
+    setPaused(id, paused);
+    if (!paused && id === WATCHDOG) {
+      const n = await resumeWatches();
+      if (n > 0) notes.push(`re-armed ${n} watch${n === 1 ? '' : 'es'}`);
+    }
+  }
+  refreshPresence();
+  const names = ids.map((id) => AGENTS[id].label).join(', ');
+  return paused
+    ? `⏸ Paused: ${names}. Pending looks are skipped until you resume.`
+    : `▶️ Resumed: ${names}${notes.length ? ` (${notes.join(', ')})` : ''}.`;
+}
+
 // ── Route factory ─────────────────────────────────────────────────────────────
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -328,6 +365,20 @@ export function createDiscordRouteHandler(mastra: Mastra): AnyHandler {
       return jsonResponse({
         type: ResponseType.DEFERRED_CHANNEL_MESSAGE,
         data: { flags: EPHEMERAL },
+      });
+    }
+
+    // ── /agents ─────────────────────────────────────────────────────────────
+    if (type === InteractionType.APPLICATION_COMMAND && data?.name === 'agents') {
+      let content: string;
+      try {
+        content = await handleAgentsCommand(interaction);
+      } catch (err) {
+        content = `❌ ${err instanceof Error ? err.message : String(err)}`;
+      }
+      return jsonResponse({
+        type: ResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+        data: { content: content.slice(0, 2000), flags: EPHEMERAL },
       });
     }
 

@@ -1,6 +1,23 @@
 # Design: event-driven agents ("cheap senses, expensive brain")
 
-Status: **proposal**, not built. Written 2026-12-02.
+Status: **step 1 built** (plumbing + post-update watchdog, see
+[architecture](architecture.md#flow-5-post-update-watchdog-event-driven)). Steps 2–4 are proposals.
+Written 2026-12-02.
+
+Decisions taken (2026-12-02): $1/day global budget; agents post in the existing
+channel; senses run inside the Mastra container; the watchdog polls the Unraid
+API (no Docker socket).
+
+How step 1 differs from the sketch below:
+- State (budgets, pending wakes, watches) is a JSON file next to
+  `discord-pending.json`, not LibSQL tables: one small file, one process, same
+  pattern as the approval store. Run costs go to `logs/agent-runs.log`.
+- The brain doesn't call a `scheduleNextCheck` *tool*: it returns
+  `nextCheckMinutes` in its structured output and code passes that to
+  `scheduleNextCheck()`. Same contract (clamped, one pending wake per key), one
+  LLM step per wake.
+- Not built yet: the hourly spend-rate alarm (the daily cap and the per-agent
+  and per-watch caps are), and rollback buttons (the watchdog only reports).
 
 ## Problem
 

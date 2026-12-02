@@ -12,16 +12,18 @@ import { internalOnly } from '../server/internal-only';
 import { dockerUpdateCycleWorkflow } from './workflows/docker-update-cycle-workflow';
 import { dockerApplyUpdatesWorkflow } from './workflows/docker-apply-updates-workflow';
 import { dockerCronWorkflow } from './workflows/docker-cron-workflow';
+import { postUpdateWatchdogWorkflow } from './workflows/post-update-watchdog-workflow';
 // import { dockerCronTestWorkflow } from './workflows/docker-cron-test-workflow';
 import { dockerClassifierAgent } from './agents/docker-classifier-agent';
 import { dockerManagerAgent } from './agents/docker-manager-agent';
+import { watchdogAgent } from './agents/watchdog-agent';
 
 export const mastra = new Mastra({
-  workflows: { dockerUpdateCycleWorkflow, dockerApplyUpdatesWorkflow, dockerCronWorkflow,
+  workflows: { dockerUpdateCycleWorkflow, dockerApplyUpdatesWorkflow, dockerCronWorkflow, postUpdateWatchdogWorkflow,
     // dockerCronTestWorkflow: Runs the Docker Manager Agent every two minutes — enable for testing
     // dockerCronTestWorkflow
   },
-  agents: { dockerClassifierAgent, dockerManagerAgent },
+  agents: { dockerClassifierAgent, dockerManagerAgent, watchdogAgent },
   server: {
     host: '0.0.0.0',
     studioBase: '/studio',

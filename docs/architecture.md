@@ -36,6 +36,13 @@ dockerUpdateCycleWorkflow internals:
 
 Inngest cron (daily 18:00 UTC)
     └─▶ dockerCronWorkflow ──▶ dockerUpdateCycleWorkflow (directly — no agent)
+
+dockerApplyUpdatesWorkflow ──(each container on a new image)──▶ post-update watchdog
+    Inngest event workflow.post-update-watchdog-workflow (future ts) ──▶ postUpdateWatchdogWorkflow
+      senses: Unraid container state at +5/+15/+30/+60 min → rules (no LLM)
+      problem + budget left → watchdogAgent (gpt-5-mini, no tools): recovered / keep-watching / regression
+      keep-watching → scheduleNextCheck (clamped, one pending wake per container) → next event
+    Inngest cron (every 30 min) ──▶ same workflow, heartbeat: re-arm lost wakes, close watches > 24 h
 ```
 
 ## Request flows
@@ -82,6 +89,32 @@ Inngest cron (daily 18:00 UTC)
 1. Inngest fires `dockerCronWorkflow` at `0 18 * * *` (UTC)
 2. Its single step runs `dockerUpdateCycleWorkflow` **directly** — no LLM manager deciding whether to check, so the scheduled run is deterministic
 3. Full check + auto-apply + Discord report — identical to Flow 2
+
+### Flow 5: Post-update watchdog (event-driven)
+
+The first agent built on the "cheap senses, expensive brain" pattern
+([design](design-event-driven-agents.md)). Code in `src/autonomy/`.
+
+1. When an apply run puts a container on a new image, `startWatches()` records a
+   watch and schedules the first look 5 minutes later: an Inngest event for
+   `post-update-watchdog-workflow` with a future `ts`.
+2. Each wake first checks it is still the container's current wake (an older
+   one is ignored), then reads the container from the Unraid API and applies
+   rules: missing, not running, restart loop, failing healthcheck, or restarted
+   since the update.
+3. All clear at +60 min → the watch closes quietly. No LLM was used.
+4. A problem → if the budget allows, `watchdogAgent` (gpt-5-mini, structured
+   output, one step) says recovered, keep watching (and when, clamped to
+   15 min – 6 h) or regression. A regression posts one alert. If there's no
+   budget left (daily dollar cap, 12 LLM wakes a day, 3 per watch) the rules
+   post the alert themselves.
+5. Report only: the watchdog never changes a container.
+
+Budgets, the pause flag and pending wakes live in `agent-state.json` next to
+`discord-pending.json`. Every LLM call is logged with tokens and estimated cost
+to `logs/agent-runs.log`. One Discord message, edited by code, shows what is
+being watched, the next look and today's spend; `/agents` shows the same, and
+approvers can `/agents pause` / `resume`.
 
 ## Memory and conversation continuity
 
@@ -130,7 +163,10 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/utils/update-rules.ts` | Rule-based safe / reviewFirst / skip classification and version normalisation |
 | `src/mastra/workflows/docker-update-cycle-workflow.ts` | Check workflow (deterministic steps; LLM only summarises changelogs) |
 | `src/mastra/workflows/docker-apply-updates-workflow.ts` | 3-step apply workflow: preflight → mutate → verify |
-| `src/mastra/workflows/docker-cron-workflow.ts` | Inngest cron wrapper (thin — just calls the manager agent) |
+| `src/mastra/workflows/docker-cron-workflow.ts` | Inngest cron wrapper: runs the check workflow directly |
+| `src/mastra/workflows/post-update-watchdog-workflow.ts` | Inngest workflow for watchdog wakes (event + 30-min heartbeat cron), with flow control |
+| `src/mastra/agents/watchdog-agent.ts` | Watchdog brain: gpt-5-mini, no tools, verdict + next-check delay |
+| `src/autonomy/` | Event-driven agent plumbing: limits (`config.ts`), budgets and spend log (`budget.ts`), self-scheduling (`schedule.ts`), presence message (`presence.ts`), the watchdog (`watchdog.ts`) |
 | `src/mastra/tools/docker-tools.ts` | All Unraid/registry/GitHub tool definitions |
 | `src/utils/discord-tools.ts` | Discord embed builders for update and apply reports |
 | `src/utils/discord-bot.ts` | Discord REST API helpers (postMessage, editMessage, buttons) |

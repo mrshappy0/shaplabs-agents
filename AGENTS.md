@@ -109,12 +109,13 @@ Top-level files define how your Mastra project is configured, built, and connect
 | `src/mastra/index.ts` | Mastra instance, server config, auth, custom routes, Discord gateway startup |
 | `src/server/discord-gateway.ts` | Discord WebSocket Gateway — listens for messages, routes to agent |
 | `src/mastra/storage.ts` | LibSQL (SQLite) storage adapter |
-| `src/mastra/agents/` | `docker-manager-agent` (orchestrator, has Memory), `docker-classifier-agent` (LLM-only, no tools) |
+| `src/mastra/agents/` | `docker-manager-agent` (orchestrator, has Memory), `docker-classifier-agent` (LLM-only, no tools), `watchdog-agent` (post-update watchdog brain, no tools) |
 | `src/mastra/workflows/` | `docker-update-cycle-workflow` (check), `docker-apply-updates-workflow` (apply), `docker-cron-workflow` (Inngest cron) |
 | `src/mastra/tools/` | Docker/Unraid/GitHub tool definitions |
 | `src/utils/` | Discord embed builders, Discord REST helpers, pending approval state |
 | `src/server/discord-route.ts` | Hono route: verifies Discord Ed25519 signatures, handles slash commands and button clicks |
 | `src/mastra/inngest/index.ts` | Inngest client |
+| `src/autonomy/` | Event-driven agents ("cheap senses, expensive brain"): budgets, self-scheduling, presence message, post-update watchdog. See `docs/design-event-driven-agents.md` |
 | `src/scripts/register-discord-commands.ts` | One-shot Discord slash command registration |
 | `docs/setup.md` | Full setup guide |
 | `docs/architecture.md` | System architecture and request flows |

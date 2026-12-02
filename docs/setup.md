@@ -57,7 +57,14 @@ Fill in `.env`. Every variable is described below.
 | `DISCORD_APP_ID` | Application ID from the Discord Developer Portal **General Information** page. |
 | `DISCORD_PUBLIC_KEY` | Public Key from **General Information** — used to verify interaction signatures. |
 | `DISCORD_CHANNEL_ID` | Right-click the target channel in Discord → **Copy Channel ID**. The bot posts here and listens for messages. |
-| `DISCORD_APPROVER_IDS` | Optional but recommended. Comma-separated Discord user ids allowed to click the **Apply** buttons (Developer Mode → right-click your name → **Copy User ID**). Unset means anyone who can see the channel can approve updates. |
+| `DISCORD_APPROVER_IDS` | Optional but recommended. Comma-separated Discord user ids allowed to click the **Apply** buttons and to `/agents pause` / `resume` (Developer Mode → right-click your name → **Copy User ID**). Unset means anyone who can see the channel can approve updates. |
+
+### Event-driven agents
+
+| Variable | Description |
+|---|---|
+| `AGENT_DAILY_BUDGET_USD` | Optional. Spend cap for all event-driven agents together per UTC day, estimated from token usage. Default `1`. When it's reached, agents keep watching with rules only (no LLM) until 00:00 UTC, and one alert is posted. Set the OpenAI project budget above this as a last resort. |
+| `AGENT_STATE_PATH` | Optional. Where budgets, pending wakes and watches are kept. Default: `agent-state.json` next to `discord-pending.json` (prod: `/data/agent-state.json`). |
 
 ### Mastra
 
