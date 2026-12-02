@@ -11,11 +11,16 @@ on:
       - 'pnpm-lock.yaml'
       - 'docker-compose.yml'
       - '.github/workflows/deploy.yml'
+  workflow_dispatch:
 
 jobs:
   build-and-deploy:
     name: Build, Push & Deploy to Unraid
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC token for Tailscale workload identity federation
 
     steps:
       - name: Checkout
@@ -40,29 +45,38 @@ jobs:
           cache-from: type=registry,ref=o0atomos0o/mastra-app:buildcache
           cache-to: type=registry,ref=o0atomos0o/mastra-app:buildcache,mode=max
 
-      # Joins the runner to your Tailnet as an ephemeral node.
+      # Joins the runner to your Tailnet as an ephemeral node tagged tag:ci.
       # The node disappears automatically when the job ends.
+      # Auth uses Tailscale workload identity federation (GitHub OIDC), so
+      # there is no long-lived Tailscale secret to expire or rotate. The
+      # client ID and audience are identifiers, not secrets (repo variables).
       - name: Connect to Tailnet
         uses: tailscale/github-action@v4
+        timeout-minutes: 5
         with:
-          authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:ci
+          timeout: 2m
+          retry: 3
 
-      - name: Configure SSH key
+      # On Tower this key is bound to a forced command
+      # (scripts/tower-deploy.sh, installed at
+      # /mnt/user/appdata/mastra-app/deploy.sh) with `restrict`: no shell,
+      # no forwarding, no file copy. All it can do is "deploy docker-compose.yml
+      # from main and restart mastra". Tower fetches the compose file from
+      # GitHub itself; nothing is uploaded from here.
+      - name: Deploy to Unraid
+        timeout-minutes: 10
+        env:
+          SSH_KEY: ${{ secrets.UNRAID_SSH_KEY }}
+          SSH_USER: ${{ secrets.UNRAID_SSH_USER }}
+          SSH_HOST: ${{ secrets.UNRAID_HOST }}
         run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.UNRAID_SSH_KEY }}" > ~/.ssh/id_ed25519
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-
-      # StrictHostKeyChecking=no is acceptable here because the connection
-      # travels over Tailscale's authenticated, encrypted overlay network.
-      - name: Deploy docker-compose.yml to Unraid
-        run: |
-          scp -o StrictHostKeyChecking=no \
-            docker-compose.yml \
-            ${{ secrets.UNRAID_SSH_USER }}@${{ secrets.UNRAID_HOST }}:/boot/config/plugins/compose.manager/projects/mastra-app/docker-compose.yml
-
-      - name: Pull new image & restart mastra
-        run: |
-          ssh -o StrictHostKeyChecking=no \
-            ${{ secrets.UNRAID_SSH_USER }}@${{ secrets.UNRAID_HOST }} \
-            "cd /boot/config/plugins/compose.manager/projects/mastra-app && docker compose pull mastra && docker compose up -d --no-deps mastra"
+          # Pin Tower's host key (public) instead of trusting first use.
+          echo 'tower ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGiXBlYspajOq/ROfq/1IkKEuEoYfpKqjZrMW89LmxUL' > ~/.ssh/known_hosts
+          ssh -o HostKeyAlias=tower -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            -o ConnectTimeout=30 "$SSH_USER@$SSH_HOST" deploy
