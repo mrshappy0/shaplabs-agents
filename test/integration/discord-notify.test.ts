@@ -50,13 +50,13 @@ describe('notifyUpdateReport', () => {
 
   it('stays quiet in "actionable" mode when nothing needs doing', async () => {
     const calls = mockFetch([{ method: 'POST', match: DISCORD, respond: () => json({ id: 'm' }) }]);
-    expect(await notifyUpdateReport(report(), 'actionable')).toBe(false);
+    expect(await notifyUpdateReport(report(), 'actionable')).toBeNull();
     expect(calls).toHaveLength(0);
   });
 
   it('always posts in "always" mode (/docker-check)', async () => {
     const calls = mockFetch([{ method: 'POST', match: DISCORD, respond: () => json({ id: 'm' }) }]);
-    expect(await notifyUpdateReport(report(), 'always')).toBe(true);
+    expect(await notifyUpdateReport(report(), 'always')).toBe('m');
     expect(posts(calls)).toHaveLength(1);
   });
 
@@ -66,13 +66,14 @@ describe('notifyUpdateReport', () => {
 
     await notifyUpdateReport(r, 'actionable');
     const first = posts(calls);
-    expect(first).toHaveLength(2); // report + approval prompt
-    expect(first[1].components).toBeDefined();
+    expect(first).toHaveLength(1); // one message: the report with the buttons attached
+    expect(first[0].components).toBeDefined();
+    expect(first[0].embeds[0].fields!.map((f) => f.name)).toEqual(['🟡 Review First (1)', '👇 Approval']);
     expect(findLivePending('sonarr')).toMatchObject({ latestVersion: '6.0.0' });
 
     calls.length = 0;
     // Next day: same update still waiting → nothing new → quiet.
-    expect(await notifyUpdateReport(r, 'actionable')).toBe(false);
+    expect(await notifyUpdateReport(r, 'actionable')).toBeNull();
     expect(calls).toHaveLength(0);
 
     // A manual check shows it as "still waiting", without new buttons.
@@ -89,7 +90,8 @@ describe('notifyUpdateReport', () => {
 
     await notifyUpdateReport(report({ reviewFirst: [review('sonarr', '6.0.1')] }), 'actionable');
 
-    expect(posts(calls)).toHaveLength(2);
+    expect(posts(calls)).toHaveLength(1);
+    expect(posts(calls)[0].components).toBeDefined();
     expect(findLivePending('sonarr')).toMatchObject({ latestVersion: '6.0.1' });
   });
 });

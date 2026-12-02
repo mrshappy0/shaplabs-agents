@@ -6,9 +6,9 @@
  * escalate safe → reviewFirst. It can't drop, invent or downgrade anything.
  */
 import { Mastra } from '@mastra/core/mastra';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dockerClassifierAgent } from '../../src/mastra/agents/docker-classifier-agent';
-import { dockerApplyUpdatesWorkflow } from '../../src/mastra/workflows/docker-apply-updates-workflow';
+import { APPLY_TIMING, dockerApplyUpdatesWorkflow } from '../../src/mastra/workflows/docker-apply-updates-workflow';
 import { dockerUpdateCycleWorkflow, type DockerReport } from '../../src/mastra/workflows/docker-update-cycle-workflow';
 import { json, mockFetch, registryRoutes, unraidContainersResponse } from '../helpers/fetch-mock';
 
@@ -387,5 +387,41 @@ describe('dockerUpdateCycleWorkflow: judging updates against this setup', () => 
 
     const prowlarr = report.safeToUpdate.find((c) => c.containerName === 'prowlarr')!;
     expect(prowlarr).toMatchObject({ currentVersion: 'unknown', latestVersion: '3.1.0.5799', info: ['Adds several new indexers.'] });
+  });
+});
+
+describe('dockerUpdateCycleWorkflow: one Discord message per run', () => {
+  it('posts the report once, then adds the apply results to that same message', async () => {
+    vi.stubEnv('DOCKER_REBUILD_DAYS', 'daily');
+    const MSG = 'https://discord.com/api/v10/channels/test-channel/messages';
+    const reportEmbed = { title: '🐳 Docker Update Check' };
+    const calls = mockFetch([
+      ...routes().filter((r) => !('method' in r && r.method === 'POST')),
+      { method: 'POST', match: MSG, respond: () => json({ id: 'report-1', channel_id: 'test-channel' }) },
+      { method: 'GET', match: `${MSG}/report-1`, respond: () => json({ id: 'report-1', embeds: [reportEmbed] }) },
+      { method: 'PATCH', match: `${MSG}/report-1`, respond: () => json({ id: 'report-1' }) },
+      // The apply's GraphQL mutation (dry-run is off for the cron); the container never swaps here.
+    ]);
+    vi.spyOn(dockerClassifierAgent, 'generate').mockResolvedValue({ object: { items: [] } } as never);
+    const savedTiming = { ...APPLY_TIMING };
+    onTestFinished(() => void Object.assign(APPLY_TIMING, savedTiming));
+    APPLY_TIMING.pollIntervalMs = 1;
+    APPLY_TIMING.inProgressTimeoutMs = 50;
+
+    const mastra = new Mastra({
+      workflows: { dockerUpdateCycleWorkflow, dockerApplyUpdatesWorkflow },
+      agents: { dockerClassifierAgent },
+    });
+    const run = await mastra.getWorkflow('dockerUpdateCycleWorkflow').createRun();
+    const result = await run.start({ inputData: { stateFilter: 'all', autoApply: true, notify: 'actionable' } });
+    expect(result.status).toBe('success');
+    expect((result as { result: DockerReport }).result.discordMessageId).toBe('report-1');
+
+    // The apply runs in the background; wait for it to edit the message.
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true), { timeout: 5_000 });
+
+    expect(calls.filter((c) => c.method === 'POST' && c.url === MSG)).toHaveLength(1);
+    const patch = JSON.parse(calls.find((c) => c.method === 'PATCH')!.body!) as { embeds: { title: string }[] };
+    expect(patch.embeds.map((e) => e.title)).toEqual(['🐳 Docker Update Check', '🐳 Docker Updates Applied']);
   });
 });
