@@ -10,3 +10,4 @@ discord-pending.json
 data/
 .netlify
 .vercel
+logs/

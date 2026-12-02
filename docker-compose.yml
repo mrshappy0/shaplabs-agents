@@ -1,12 +1,13 @@
 # ── After starting, run on the HOST (not inside Docker): ─────────────────────
-#   tailscale funnel --bg 4111
+#   tailscale funnel --bg --https=8443 --set-path=/discord http://127.0.0.1:4111/discord
 #
-# This exposes https://<hostname>.<tailnet>.ts.net to the internet so Discord
-# can POST interactions to /discord. Tailscale runs on the Unraid host and
-# forwards to the mastra container's published port 4111.
+# This exposes ONLY https://<hostname>.<tailnet>.ts.net:8443/discord to the
+# internet so Discord can POST interactions. Never funnel the whole port:
+# Studio, /api and /inngest must stay on the LAN/tailnet. Tailscale runs on the
+# Unraid host and forwards to the mastra container's published port 4111.
 #
 # --bg makes the funnel persist across reboots as a background service.
-# To stop: tailscale funnel --bg off 4111
+# To stop: tailscale funnel --https=8443 --set-path=/discord off
 # ─────────────────────────────────────────────────────────────────────────────
 
 services:

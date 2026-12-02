@@ -45,6 +45,9 @@ Fill in `.env`. Every variable is described below.
 | `DOCKERHUB_USERNAME` | Docker Hub username. |
 | `DOCKERHUB_TOKEN` | Access token from [hub.docker.com/settings/security](https://hub.docker.com/settings/security). Prevents `401 Unauthorized` on anonymous pulls for some images. |
 | `DOCKER_UPDATE_REVIEW_ALWAYS` | Optional. Comma-separated container names that always need approval in Discord, even for patch updates (e.g. `immich,homeassistant`). |
+| `JACKETT_URL`, `JACKETT_API_KEY` | Optional. When set, a Jackett update that removes indexers only needs approval if one of them is configured in your Jackett (read through its API). Unset means any removal needs approval. |
+| `JELLYFIN_URL`, `JELLYFIN_API_KEY` | Optional. When set, Jellyfin isn't restarted while someone is watching; it's tried again at the next daily check. |
+| `DOCKER_REBUILD_DAYS` | Optional. Days that rebuild-only updates (same app version, new image) are applied: `sun` (default), `sat,sun`, or `daily`. Updates that change the app version apply every day. |
 
 ### Discord bot
 
@@ -133,20 +136,22 @@ Discord will send a verification ping — the server must be running for this to
 
 ## 3. Tailscale Funnel
 
-Tailscale Funnel exposes your local Mastra server to the public internet so Discord can POST interaction events to it. This replaces a traditional reverse proxy or cloud deployment for development.
+Tailscale Funnel exposes the `/discord` route to the public internet so Discord can POST interaction events (slash commands, button clicks) to it. Nothing else needs to be public: chat uses the outbound Discord Gateway, Inngest calls Mastra directly, and Studio is for you on your LAN or tailnet.
+
+**Funnel only `/discord`, never the whole port.** Funneling `/` would put Studio, `/api` and `/inngest` on the internet.
 
 ```bash
-# Expose Mastra (port 4111) via Funnel (foreground — dev)
-tailscale funnel 4111
+# Expose only /discord (foreground — dev)
+tailscale funnel --set-path=/discord http://127.0.0.1:4111/discord
 
-# Persistent background service (production / Unraid)
-tailscale funnel --bg 4111
+# Persistent background service
+tailscale funnel --bg --set-path=/discord http://127.0.0.1:4111/discord
 
 # To stop
-tailscale funnel --bg off 4111
+tailscale funnel --set-path=/discord off
 ```
 
-This gives you a stable public HTTPS URL like `https://<machine-name>.<tailnet>.ts.net`. Use that as your Discord Interactions Endpoint URL.
+This gives you a stable public HTTPS URL like `https://<machine-name>.<tailnet>.ts.net/discord`. Use that as your Discord Interactions Endpoint URL.
 
 To check the status:
 
@@ -192,7 +197,7 @@ npx inngest-cli@latest dev -u http://localhost:4111/inngest
 pnpm dev
 
 # Terminal 3 — Tailscale Funnel (for Discord interactions)
-tailscale funnel 4111
+tailscale funnel --set-path=/discord http://127.0.0.1:4111/discord
 ```
 
 Once all three are up:
@@ -265,9 +270,16 @@ The app writes two local files at the project root:
 | File | Description |
 |---|---|
 | `mastra.db` | SQLite database (LibSQL). Stores agent memory threads, traces, and workflow state. |
-| `discord-pending.json` | Pending approval state for review-first containers. Entries expire after 24 hours. |
+| `discord-pending.json` | Pending approval state for review-first containers. Entries expire after 7 days. |
+| `logs/docker-updates.log` | Update run log (JSON lines): each check's decisions, registry request counts and rate limits, and each container's apply result. Rotates itself at 1 MB and keeps 5 files. Override with `UPDATE_LOG_PATH`. |
 
-Both are safe to delete to reset state. They are gitignored.
+All are safe to delete to reset state. They are gitignored.
+
+In Docker these live in `/data`, i.e. `/mnt/user/appdata/mastra/` on Tower. The same events are printed to `docker logs mastra` as `[docker-update] ...` lines, but those are lost whenever the container is recreated (every deploy), so the file is the one to read for past runs:
+
+```bash
+tail -n 50 /mnt/user/appdata/mastra/logs/docker-updates.log
+```
 
 ---
 
@@ -320,11 +332,14 @@ Don't keep secrets in the Compose Manager project directory on the flash drive (
 **6. Enable Tailscale Funnel** on the Unraid host (run once; persists across reboots):
 
 ```bash
-# Note: port 443 is occupied by the Unraid WebGUI, so use 8443
-tailscale funnel --bg --https=8443 4111
+# Note: port 443 is occupied by the Unraid WebGUI, so use 8443.
+# Only /discord is published; the rest of Mastra stays on the LAN/tailnet.
+tailscale funnel --bg --https=8443 --set-path=/discord http://127.0.0.1:4111/discord
 ```
 
-This gives you a stable public URL like `https://<unraid-hostname>.<tailnet>.ts.net:8443`.
+This gives you a stable public URL like `https://<unraid-hostname>.<tailnet>.ts.net:8443/discord`.
+
+Check it with `tailscale funnel status`: the only line should be `/discord proxy http://127.0.0.1:4111/discord`. If you see a `/` line, remove it with `tailscale funnel --https=8443 --set-path=/ off`.
 
 **7. Set the Discord Interactions Endpoint URL:**
 

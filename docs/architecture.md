@@ -63,9 +63,10 @@ Inngest cron (daily 18:00 UTC)
    - **Step 3**: Merges results — splits into: needs update, digest-pinned, up-to-date, errors
    - **Step 4**: Fetches GitHub release notes for containers that have updates
      - The target version is the new image's own `org.opencontainers.image.version` label (read from its config blob, which isn't a counted Docker Hub pull), falling back to GitHub's latest stable release. Only stable release notes between the running and target versions reach the rules and the LLM. A same-version image is reported as a rebuild.
-   - **Step 5**: fixed rules classify each update (pre-release → skip; major or 0.x minor bump, database image, explicit breaking-change notes or `DOCKER_UPDATE_REVIEW_ALWAYS` → reviewFirst; containers without an Unraid template → skip; otherwise safe). `dockerClassifierAgent` only writes changelog summaries and may flag concerns, which escalate safe → reviewFirst. Counts and headline are computed in code.
-6. The workflow auto-applies `safeToUpdate` containers via `dockerApplyUpdatesWorkflow`
-7. Posts results embed to Discord; if `reviewFirst` containers exist, posts approval buttons and saves state to `discord-pending.json`
+   - **Step 5**: fixed rules classify each update (pre-release → skip; major or 0.x minor bump, database image, explicit breaking-change notes or `DOCKER_UPDATE_REVIEW_ALWAYS` → reviewFirst; containers without an Unraid template → skip; rebuild-only updates → skip except on `DOCKER_REBUILD_DAYS`; otherwise safe). App checks use the app's own API where that answers the question better than release notes (Jackett: only removals of indexers you have configured need approval). `dockerClassifierAgent` only writes changelog summaries: its *concerns* (things you must do) escalate safe → reviewFirst, its *notes* are shown as info. Counts and headline are computed in code.
+6. Posts one Discord message: the report, with approval buttons for new `reviewFirst` updates (state saved to `discord-pending.json`)
+7. Auto-applies `safeToUpdate` containers via `dockerApplyUpdatesWorkflow`, which adds its results to that same message. Jellyfin isn't restarted while someone is watching (`JELLYFIN_URL`/`JELLYFIN_API_KEY`); it's retried at the next check.
+8. Every step is written to the update run log (`/data/logs/docker-updates.log`)
 
 ### Flow 3: User clicks an approval button
 
@@ -110,7 +111,9 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | Concern | How it's handled |
 |---|---|
 | Discord interaction authenticity | Ed25519 signature verified on every POST to `/discord` using `DISCORD_PUBLIC_KEY` |
-| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>` `/discord` and `/inngest` are custom routes outside `/api` (Mastra reserves `/api/*` for its built-in routes) and are public: Discord requests are signature-verified, and Inngest is only reachable on the internal Docker network. Studio is served at `/studio` (public SPA, but API calls still need the token). |
+| Public exposure | Tailscale Funnel publishes **only `/discord`** (`--set-path=/discord`). `/api`, `/studio` and `/inngest` are reachable on the LAN/tailnet only. Never funnel `/` — that would put the whole server on the internet. |
+| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>`. `/discord` and `/inngest` are custom routes outside `/api` (Mastra reserves `/api/*` for its built-in routes) and skip JWT: Discord requests are signature-verified. Studio is served at `/studio` (the page is static; its API calls still need the token). |
+| Inngest endpoint | The Inngest client runs in dev mode without a signing key, so `/inngest` can't tell who is calling. It isn't funneled, and `internalOnly()` (`src/server/internal-only.ts`) answers 404 to any request that came through a proxy (Tailscale, Traefik, Cloudflare), so the sidecar's direct Docker-network calls are the only ones served. |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
 | Discord pending state | `discord-pending.json` stored locally; entries expire after 24h; `runId` is a timestamp-based opaque ID |
