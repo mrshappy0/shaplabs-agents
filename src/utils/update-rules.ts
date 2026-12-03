@@ -145,11 +145,23 @@ export function changelogBetween(
     .join('\n\n');
 }
 
+/** Explicit markers that count even inside a commit list. */
+const BREAKING_EXPLICIT = [/breaking[\s-]*change/i, /\bBREAKING\b/, /⚠️/];
+
+/**
+ * A raw commit entry such as "* d6dcccd4 Fix newznab redirect database migration"
+ * (Prowlarr, Jackett and others publish their release notes this way). Commit
+ * subjects mention migrations routinely ("fix … migration"), so only explicit
+ * breaking-change markers count there.
+ */
+const COMMIT_LINE = /^[*-]\s*[0-9a-f]{7,40}\b/i;
+
 export function findBreakingLines(text: string, max = 3): string[] {
   const out: string[] = [];
   for (const line of text.split('\n')) {
     const t = line.trim();
-    if (t && BREAKING.some((re) => re.test(t))) out.push(t.slice(0, 200));
+    const rules = COMMIT_LINE.test(t) ? BREAKING_EXPLICIT : BREAKING;
+    if (t && rules.some((re) => re.test(t))) out.push(t.slice(0, 200));
     if (out.length >= max) break;
   }
   return out;

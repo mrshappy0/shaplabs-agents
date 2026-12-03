@@ -9,6 +9,7 @@ import {
   listDockerContainers,
   updateDockerContainer,
   resetRegistryState,
+  GHCR_PACING,
   UPDATE_MUTATION_TIMING,
   type CheckRegistryUpdatesOutput,
   type ListDockerContainersOutput,
@@ -356,7 +357,10 @@ describe('checkRegistryUpdates: version of the new image', () => {
 });
 
 describe('checkRegistryUpdates: rate limits are logged and named correctly', () => {
-  beforeEach(() => resetRegistryState());
+  beforeEach(() => {
+    resetRegistryState();
+    GHCR_PACING.retryDelaysMs = [1, 1];
+  });
 
   it('says which registry limited us, without the Docker Hub hint for ghcr, and logs the details', async () => {
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -379,5 +383,69 @@ describe('checkRegistryUpdates: rate limits are logged and named correctly', () 
     expect(logged).toContain('registry=ghcr.io');
     expect(logged).toContain('retryAfterS=30');
     expect(takeRegistryStats()['ghcr.io']).toMatch(/rate-limited/);
+  });
+});
+
+describe('checkRegistryUpdates: ghcr pacing', () => {
+  beforeEach(() => {
+    resetRegistryState();
+    GHCR_PACING.retryDelaysMs = [1, 1];
+  });
+
+  it('retries a ghcr burst 429 instead of leaving the container unchecked', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    let limited = 0;
+    mockFetch([
+      { match: /ghcr\.io\/token/, respond: () => json({ token: 't' }) },
+      {
+        match: /ghcr\.io\/v2\/.*\/manifests\//,
+        respond: () => {
+          if (limited++ < 1) return new Response('{}', { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after': '0' } });
+          return new Response(JSON.stringify({ config: { digest: 'sha256:same' } }), {
+            status: 200,
+            headers: { 'docker-content-digest': 'sha256:m1' },
+          });
+        },
+      },
+    ]);
+
+    const { results } = (await checkRegistryUpdates.execute!(
+      { containers: [{ image: 'ghcr.io/immich-app/postgres', tag: '16', localImageId: 'sha256:same' }] },
+      ctx,
+    )) as CheckRegistryUpdatesOutput;
+
+    expect(results[0].error).toBeUndefined();
+    expect(results[0].updateAvailable).toBe(false);
+  });
+
+  it('runs at most GHCR_PACING.concurrency ghcr checks at once', async () => {
+    let active = 0;
+    let peak = 0;
+    mockFetch([
+      {
+        match: /ghcr\.io\/token/,
+        respond: async () => {
+          active++;
+          peak = Math.max(peak, active);
+          await new Promise((r) => setTimeout(r, 5));
+          active--;
+          return json({ token: 't' });
+        },
+      },
+      {
+        match: /ghcr\.io\/v2\//,
+        respond: () =>
+          new Response(JSON.stringify({ config: { digest: 'sha256:same' } }), {
+            status: 200,
+            headers: { 'docker-content-digest': 'sha256:m1' },
+          }),
+      },
+    ]);
+
+    const containers = Array.from({ length: 12 }, (_, i) => ({ image: `ghcr.io/o/app${i}`, tag: 'latest', localImageId: 'sha256:same' }));
+    const { results } = (await checkRegistryUpdates.execute!({ containers }, ctx)) as CheckRegistryUpdatesOutput;
+
+    expect(results.every((r) => !r.error)).toBe(true);
+    expect(peak).toBeLessThanOrEqual(GHCR_PACING.concurrency);
   });
 });

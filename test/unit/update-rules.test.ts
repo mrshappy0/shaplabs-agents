@@ -3,6 +3,7 @@ import {
   changelogBetween,
   classifyUpdate,
   compareVersions,
+  findBreakingLines,
   headline,
   isStatefulImage,
   newerChangelogSections,
@@ -161,5 +162,31 @@ describe('rebuild days', () => {
     expect(rebuildDaysFromEnv('daily')).toHaveLength(7);
     expect(rebuildDaysFromEnv('nonsense')).toEqual([0]);
     expect(describeDays([0, 6])).toBe('Sundays, Saturdays');
+  });
+});
+
+describe('breaking-change lines in commit lists', () => {
+  it('ignores "migration" wording in a commit subject (Prowlarr false alarm)', () => {
+    expect(findBreakingLines('* d6dcccd4256266c5b14cfc1e70c64221e20531bd Fix newznab redirect database migration')).toEqual([]);
+  });
+
+  it('still flags explicit breaking markers in a commit list', () => {
+    expect(findBreakingLines('* a1b2c3d4 BREAKING: drop the v1 API')).toHaveLength(1);
+  });
+
+  it('still flags migration wording in prose release notes', () => {
+    expect(findBreakingLines('A database migration runs on first start; it can take an hour.')).toHaveLength(1);
+  });
+
+  it('a 0.x minor bump still needs review even with only commit lines', () => {
+    const r = classifyUpdate({
+      containerName: 'jackett',
+      image: 'ghcr.io/hotio/jackett',
+      tag: 'latest',
+      currentVersion: '0.25.84',
+      latestVersion: '0.26.0',
+      changelog: '## v0.26.0\n* 0123abcd Fix tracker database migration',
+    });
+    expect(r.bucket).toBe('reviewFirst');
   });
 });

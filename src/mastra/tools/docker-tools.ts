@@ -556,6 +556,47 @@ async function getRemoteImageVersion(
   }
 }
 
+// ── ghcr.io pacing ────────────────────────────────────────────────────────────
+//
+// ghcr answers bursts with 429 and "retry-after: 0" (seen at about 40 requests
+// into a 20-wide batch), i.e. a short burst limit, not a quota. So ghcr checks
+// run a few at a time, and a ghcr 429 is retried after a pause instead of
+// leaving the container unchecked. Docker Hub keeps its own rule (stop after a
+// 429), because there a 429 means the hourly pull quota is used up.
+
+export const GHCR_PACING = { concurrency: 4, retryDelaysMs: [5_000, 20_000] };
+
+let ghcrActive = 0;
+const ghcrWaiting: Array<() => void> = [];
+
+async function withGhcrSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (ghcrActive >= GHCR_PACING.concurrency) await new Promise<void>((r) => ghcrWaiting.push(r));
+  ghcrActive++;
+  try {
+    return await fn();
+  } finally {
+    ghcrActive--;
+    ghcrWaiting.shift()?.();
+  }
+}
+
+/** Run one ghcr check with pacing, retrying after a 429 burst limit. Other registries run as is. */
+async function paced<T>(registryUrl: string, label: string, fn: () => Promise<T>): Promise<T> {
+  if (!registryUrl.includes('ghcr.io')) return fn();
+  return withGhcrSlot(async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await fn();
+      } catch (err) {
+        const delay = GHCR_PACING.retryDelaysMs[attempt];
+        if (!(err instanceof RegistryRateLimitError) || delay === undefined) throw err;
+        updateLog('registry.retry', { registry: 'ghcr.io', image: label, attempt: attempt + 1, waitS: delay / 1000 });
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    }
+  });
+}
+
 /** Test hook: forget cached digests and any Docker Hub cool-down. */
 export function resetRegistryState(): void {
   configDigestCache.clear();
@@ -706,13 +747,16 @@ export const checkRegistryUpdates = createTool({
         }
         try {
           const { registryUrl, tokenUrl, repo } = parseRegistry(image);
-          const token = await getRegistryToken(tokenUrl);
-          const remoteDigest = await getRemoteConfigDigest(registryUrl, repo, tag, token);
-          const updateAvailable = remoteDigest !== localImageId;
-          // Only for updates: the version that will actually be installed.
-          const remoteVersion = updateAvailable
-            ? await getRemoteImageVersion(registryUrl, repo, remoteDigest, token)
-            : null;
+          const { remoteDigest, remoteVersion, updateAvailable } = await paced(registryUrl, `${image}:${tag}`, async () => {
+            const token = await getRegistryToken(tokenUrl);
+            const remoteDigest = await getRemoteConfigDigest(registryUrl, repo, tag, token);
+            const updateAvailable = remoteDigest !== localImageId;
+            // Only for updates: the version that will actually be installed.
+            const remoteVersion = updateAvailable
+              ? await getRemoteImageVersion(registryUrl, repo, remoteDigest, token)
+              : null;
+            return { remoteDigest, remoteVersion, updateAvailable };
+          });
 
           return {
             image,
