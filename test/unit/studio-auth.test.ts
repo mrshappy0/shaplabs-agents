@@ -8,7 +8,7 @@
 import { MastraJwtAuth } from '@mastra/auth';
 import { buildCapabilities } from '@mastra/core/auth/ee';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createStudioAuth } from '../../src/server/studio-auth';
+import { createStudioAuth, studioLoginRedirect } from '../../src/server/studio-auth';
 
 const TOKEN = 'x'.repeat(40);
 const withBearer = (token: string) => new Request('http://tower:4111/api/auth/capabilities', { headers: { Authorization: `Bearer ${token}` } });
@@ -67,5 +67,17 @@ describe('what Studio sees from /api/auth/capabilities (production, no license)'
     // @mastra/auth and @mastra/core each bundle their own provider base class.
     const caps = await buildCapabilities(jwtAuth as unknown as Parameters<typeof buildCapabilities>[0], withBearer(jwt));
     expect('user' in caps).toBe(false);
+  });
+});
+
+describe('studioLoginRedirect', () => {
+  it("sends Studio's /login link to /studio/login and keeps the redirect target", () => {
+    const res = studioLoginRedirect('http://192.168.1.195:4111/login?redirect=http%3A%2F%2F192.168.1.195%3A4111%2Fstudio');
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('/studio/login?redirect=http%3A%2F%2F192.168.1.195%3A4111%2Fstudio');
+  });
+
+  it('works without a query string and stays on the same host', () => {
+    expect(studioLoginRedirect('http://tower:4111/login').headers.get('location')).toBe('/studio/login');
   });
 });

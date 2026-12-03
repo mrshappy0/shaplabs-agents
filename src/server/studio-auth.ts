@@ -31,3 +31,14 @@ export function createStudioAuth(token = process.env.MASTRA_STUDIO_TOKEN): Simpl
   }
   return new SimpleAuth<StudioUser>({ tokens: { [token]: { id: 'owner', name: 'Owner' } } });
 }
+
+/**
+ * Studio's "Sign in" button links to `/login` at the server root, ignoring
+ * `studioBase` ('/studio'), so it lands on the server's default page instead
+ * of Studio's login form. Send it to `/studio/login`, keeping `?redirect=`.
+ */
+export function studioLoginRedirect(requestUrl: string, studioBase = '/studio'): Response {
+  const from = new URL(requestUrl);
+  const to = new URL(`${studioBase.replace(/\/$/, '')}/login${from.search}`, from);
+  return new Response(null, { status: 302, headers: { Location: to.pathname + to.search } });
+}
