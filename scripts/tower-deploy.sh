@@ -59,3 +59,14 @@ docker compose pull
 docker compose up -d --remove-orphans
 docker compose ps
 log "deploy finished: $(docker inspect -f '{{.Image}}' mastra)"
+
+# Each deploy leaves the previous mastra-app image behind untagged (~860 MB),
+# and they piled up in docker.img until Unraid warned it was 80 % full. Remove
+# only untagged mastra-app images; Docker refuses any a container still uses.
+# Never fails the deploy.
+old="$(docker images o0atomos0o/mastra-app --filter dangling=true -q)"
+if [ -n "$old" ]; then
+  # shellcheck disable=SC2086
+  docker rmi $old >/dev/null 2>&1 || true
+  log "removed old mastra-app images: $(echo $old | wc -w) asked, $(docker images o0atomos0o/mastra-app --filter dangling=true -q | wc -l) left"
+fi
