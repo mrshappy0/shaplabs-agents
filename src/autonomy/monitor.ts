@@ -234,7 +234,7 @@ function brainPrompt(def: MonitorDef, result: SenseResult, fresh: Finding[], wak
     'New findings:',
     ...fresh.map((f) => `- [${f.severity}] ${f.title}: ${f.detail}`),
     known.length ? `\nStill present, already reported:\n${known.map((f) => `- ${f.title}`).join('\n')}` : '',
-    result.context?.length ? `\nContext:\n${result.context.map((c) => `- ${c}`).join('\n')}` : '',
+    result.context?.length ? `\nContext (background only, not problems to report):\n${result.context.map((c) => `- ${c}`).join('\n')}` : '',
     notes.length ? `\nYour recent decisions:\n${notes.map((n) => `- ${n}`).join('\n')}` : '',
     '',
     `Routine checks run every ${limits.cadenceMin} min. nextCheckMinutes may be ${limits.llmMinDelayMin}–${limits.maxDelayMin}, or null.`,
