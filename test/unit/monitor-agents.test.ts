@@ -7,7 +7,7 @@ import { backupFindings } from '../../src/autonomy/monitors/backup-verifier';
 import { haBaseUrl, haFindings, type HaState } from '../../src/autonomy/monitors/ha-experiment';
 import { fetchMedia, mediaFindings } from '../../src/autonomy/monitors/media-doctor';
 import { fetchNetwork, networkFindings } from '../../src/autonomy/monitors/network-watcher';
-import { fetchTower, hoursToFull, towerFindings, type TowerData } from '../../src/autonomy/monitors/tower-sentinel';
+import { fetchTower, hoursToFull, towerFindings, towerSentinel, type TowerData } from '../../src/autonomy/monitors/tower-sentinel';
 import { json, mockFetch } from '../helpers/fetch-mock';
 
 const now = new Date('2026-12-02T12:00:00Z');
@@ -95,6 +95,32 @@ describe('Tower sentinel rules', () => {
     expect(ids(r)).toEqual(['notification:n1']);
   });
 
+  it('drops a warning Unraid has since said is back to normal (docker.img during an update)', () => {
+    const desc = 'Docker utilization of image file /mnt/cache/system/docker/docker.img';
+    const r = towerFindings(
+      tower({}, {
+        notifications: [
+          { id: 'ok', title: 'Docker image disk utilization', subject: 'Notice [TOWER] - Docker image disk utilization returned to normal level', description: desc, importance: 'INFO', timestamp: hoursAgo(1.9) },
+          { id: 'hi', title: 'Docker high image disk utilization', subject: 'Warning [TOWER] - Docker image disk utilization of 80%', description: desc, importance: 'WARNING', timestamp: hoursAgo(2) },
+          { id: 'old', title: 'Docker high image disk utilization', subject: 'Warning [TOWER] - Docker image disk utilization of 71%', description: desc, importance: 'WARNING', timestamp: hoursAgo(26) },
+        ],
+      }),
+      {},
+      now,
+    );
+    expect(r.findings).toEqual([]);
+    expect(r.context?.join('\n')).toMatch(/utilization of 80%.*back to normal/);
+  });
+
+  it('still reports a warning that has not cleared, once it has had a few minutes to', () => {
+    const minsAgo = (m: number) => new Date(now.getTime() - m * 60_000).toISOString();
+    const warn = (ts: string) => ({ id: 'hi', title: 'Docker high image disk utilization', subject: 'Warning [TOWER] - Docker image disk utilization of 80%', description: 'docker.img', importance: 'WARNING', timestamp: ts });
+    expect(ids(towerFindings(tower({}, { notifications: [warn(minsAgo(2))] }), {}, now))).toEqual([]);
+    expect(ids(towerFindings(tower({}, { notifications: [warn(minsAgo(10))] }), {}, now))).toEqual(['notification:hi']);
+    // Alerts don't wait.
+    expect(ids(towerFindings(tower({}, { notifications: [{ ...warn(minsAgo(1)), importance: 'ALERT' }] }), {}, now))).toEqual(['notification:hi']);
+  });
+
   it('flags a UPS on battery', () => {
     const r = towerFindings(tower({}, { ups: [{ name: 'ups', status: 'On Battery', battery: { chargeLevel: 80, health: 'Good' } }] }), {}, now);
     expect(r.findings[0]).toMatchObject({ severity: 'alert', title: 'UPS: On Battery' });
@@ -116,6 +142,24 @@ describe('Tower sentinel rules', () => {
     const { data, blind } = await fetchTower();
     expect(data.array?.state).toBe('STARTED');
     expect(blind).toEqual(['ups: Unraid API: Cannot query field "upsDevices"']);
+  });
+
+  it('does not tell the brain about a failed UPS read (no UPS), but does about other gaps', async () => {
+    mockFetch([
+      {
+        match: 'http://unraid.test/graphql',
+        respond: (c) => {
+          const q = JSON.parse(c.body!).query as string;
+          if (q.includes('upsDevices')) return json({ errors: [{ message: 'No UPS' }] });
+          if (q.includes('parityHistory')) return json({ errors: [{ message: 'Cannot query field "parityHistory"' }] });
+          if (q.includes('notifications')) return json({ data: { notifications: { list: [] } } });
+          return json({ data: { array: tower().array } });
+        },
+      },
+    ]);
+    const r = await towerSentinel.sense({ now, memory: {} } as Parameters<typeof towerSentinel.sense>[0]);
+    expect(r.context?.join('\n')).not.toMatch(/ups/i);
+    expect(r.context).toEqual([expect.stringMatching(/^Couldn't read parity history: .*not a fault on Tower\)$/)]);
   });
 });
 

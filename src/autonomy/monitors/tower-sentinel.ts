@@ -8,11 +8,16 @@
  *   - disk temperature at Unraid's warning / critical threshold
  *   - a cache pool ≥ 80 % (warn) / ≥ 90 % (alert), or on course to hit 90 % within 48 h
  *   - a finished parity check with errors, a failed one, or one much slower than usual
- *   - unread Unraid warning / alert notifications
+ *   - unread Unraid warning / alert notifications, unless Unraid has since
+ *     posted that it "returned to normal" (e.g. docker.img filling up for a
+ *     minute while an update pulls a big image). A warning younger than
+ *     NOTIFICATION_SETTLE_MIN waits for the next check, so a clear can arrive.
  *   - UPS not on mains, or its battery needs replacing
  *
  * Each part is a separate query, so a field an older Unraid API doesn't have
- * only blinds that part (it's listed in the brain's context).
+ * only blinds that part (it's listed in the brain's context as a gap, not a
+ * fault). The UPS query fails on a server with no UPS, so a failed UPS read
+ * is left out of the brain's context: otherwise it reports a "UPS failure".
  */
 import type { MonitorDef, Finding, SenseContext, SenseResult } from '../monitor';
 import { unraidQuery } from '../http';
@@ -40,6 +45,28 @@ export interface TowerData {
   parityHistory?: Array<{ date: string | null; duration: number | null; errors: number | null; status: string }>;
   notifications?: Array<{ id: string; title: string; subject: string; description: string; importance: string; timestamp: string | null }>;
   ups?: Array<{ name: string; status: string; battery: { chargeLevel: number; health: string } }>;
+}
+
+/** Minutes a WARNING notification waits for Unraid's own "returned to normal" before it counts. */
+export const NOTIFICATION_SETTLE_MIN = 5;
+
+type Notification = NonNullable<TowerData['notifications']>[number];
+
+/** Unraid's "returned to normal" notices, e.g. "Docker image disk utilization returned to normal level". */
+const CLEARED = /returned to normal|back to normal/i;
+
+/** The later notice that says this warning is over: same description, newer, and says it is normal again. */
+function clearedBy(n: Notification, all: Notification[]): Notification | undefined {
+  const at = n.timestamp ? Date.parse(n.timestamp) : NaN;
+  if (!Number.isFinite(at) || !n.description) return undefined;
+  return all.find(
+    (m) =>
+      m !== n &&
+      m.description === n.description &&
+      CLEARED.test(`${m.subject} ${m.title}`) &&
+      m.timestamp !== null &&
+      Date.parse(m.timestamp) > at,
+  );
 }
 
 const DISK_FIELDS = 'name status temp numErrors fsSize fsUsed warning critical rotational';
@@ -173,11 +200,19 @@ export function towerFindings(data: TowerData, mem: TowerMemory, now: Date): Sen
     }
   }
 
-  for (const n of data.notifications ?? []) {
-    if (n.importance === 'INFO') continue;
+  const notifications = data.notifications ?? [];
+  for (const n of notifications) {
+    if (n.importance === 'INFO' || CLEARED.test(`${n.subject} ${n.title}`)) continue;
     // An old unread backlog isn't news; only the last week counts.
     const ts = n.timestamp ? Date.parse(n.timestamp) : NaN;
     if (Number.isFinite(ts) && now.getTime() - ts > 7 * 24 * 3600_000) continue;
+    const clear = clearedBy(n, notifications);
+    if (clear) {
+      context.push(`Unraid: "${n.subject || n.title}" at ${n.timestamp}, back to normal by ${clear.timestamp}.`);
+      continue;
+    }
+    // Give a fresh warning a few minutes for Unraid to post that it cleared.
+    if (n.importance !== 'ALERT' && Number.isFinite(ts) && now.getTime() - ts < NOTIFICATION_SETTLE_MIN * 60_000) continue;
     add({
       id: `notification:${n.id}`,
       severity: n.importance === 'ALERT' ? 'alert' : 'warn',
@@ -221,12 +256,16 @@ export const towerSentinel: MonitorDef = {
   async sense({ now, memory }: SenseContext) {
     const { data, blind } = await fetchTower();
     const result = towerFindings(data, memory as TowerMemory, now);
-    if (blind.length) result.context = [...(result.context ?? []), ...blind.map((b) => `Couldn't read ${b}`)];
+    // No UPS = the UPS query fails. That's not news, and the brain reads it as a UPS fault.
+    const gaps = blind.filter((b) => !b.startsWith('ups:'));
+    if (gaps.length) result.context = [...(result.context ?? []), ...gaps.map((b) => `Couldn't read ${b} (a gap in this check, not a fault on Tower)`)];
     return result;
   },
   brainHint:
     'You watch an Unraid home server (Tower). Judge how serious the new findings are together: ' +
     'a disk with new errors plus a slow parity check is more urgent than either alone; a single ' +
     'notification about a plugin update is not urgent. Alert for anything that risks data or ' +
-    'uptime. You can only report; never suggest that you will change anything yourself.',
+    'uptime. Only report problems listed under the findings: never infer a fault from context ' +
+    'or from something not mentioned (for example, say nothing about a UPS unless a finding is ' +
+    'about one). You can only report; never suggest that you will change anything yourself.',
 };
