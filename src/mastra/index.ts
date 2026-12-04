@@ -9,7 +9,7 @@ import { inngest } from './inngest';
 import { createDiscordRouteHandler } from '../server/discord-route';
 import { startDiscordGateway } from '../server/discord-gateway';
 import { internalOnly } from '../server/internal-only';
-import { createStudioAuth } from '../server/studio-auth';
+import { createStudioAuth, studioLoginRedirect } from '../server/studio-auth';
 import { dockerUpdateCycleWorkflow } from './workflows/docker-update-cycle-workflow';
 import { dockerApplyUpdatesWorkflow } from './workflows/docker-apply-updates-workflow';
 import { dockerCronWorkflow } from './workflows/docker-cron-workflow';
@@ -40,12 +40,19 @@ export const mastra = new Mastra({
         '/inngest',       // Not funneled; proxied requests rejected by internalOnly()
         '/studio/*',      // Studio SPA + static assets
         '/studio',        // Studio root
+        '/login',         // Redirects to /studio/login (Studio's Sign in button links here)
       ],
       protected: ['/api/*'],
     }),
     // Custom routes must live outside `/api` (reserved for built-in Mastra
     // routes since Mastra 1.x; the server refuses to start otherwise).
     apiRoutes: [
+      {
+        // Studio's Sign in button ignores studioBase; see studio-auth.ts.
+        path: '/login',
+        method: 'GET' as const,
+        createHandler: async () => (c: { req: { url: string } }) => studioLoginRedirect(c.req.url),
+      },
       {
         path: '/inngest',
         method: 'ALL' as const,
