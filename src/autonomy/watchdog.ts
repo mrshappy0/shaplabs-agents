@@ -16,6 +16,10 @@
  * a problem the brain can't look at (budget, per-watch cap), → one Discord
  * alert and the watch closes. Watches never live longer than 24 h.
  *
+ * Not watched: a container that was stopped before its update (Unraid
+ * recreates it stopped, which is expected), and one the owner told the agents
+ * to ignore (`container:<name>`, see ignores.ts).
+ *
  * Report only: the watchdog never changes a container.
  */
 import { noopObserve } from '@mastra/core/tools';
@@ -23,6 +27,7 @@ import { z } from 'zod';
 import { listDockerContainers, type ListDockerContainersOutput } from '../mastra/tools/docker-tools';
 import { type AgentId } from './config';
 import { agentLog, checkLlmBudget, isPaused, postAlert, recordLlmRun } from './budget';
+import { homeNoteLines, isIgnored } from './ignores';
 import { refreshPresence } from './presence';
 import { cancelWake, claimWake, scheduleNextCheck, scheduleSenseCheck } from './schedule';
 import { readStore, updateStore, type Watch, type WatchObservation } from './state';
@@ -149,6 +154,7 @@ function brainPrompt(watch: Watch, problems: string[], budgetLeft: number): stri
     '',
     `Budget: you may be called ${Math.min(budgetLeft, WATCHDOG_RULES.llmWakesPerWatch - watch.llmWakes) - 1} more time(s) for this watch.`,
     'If you choose keep-watching, nextCheckMinutes must be between 15 and 360.',
+    ...homeNoteLines(),
   ].join('\n');
 }
 
@@ -160,12 +166,28 @@ export interface WatchRequest {
   container: string;
   previousImageId?: string;
   newImageId?: string;
+  /** false: it was stopped before the update, so staying stopped is expected. */
+  wasRunning?: boolean;
+}
+
+/** Why a container that was just updated isn't watched, or null to watch it. */
+export function skipWatchReason(item: WatchRequest, now = new Date()): string | null {
+  if (item.wasRunning === false) return 'it was stopped before the update';
+  const ignore = isIgnored(WATCHDOG, [`container:${item.container}`, item.container], now);
+  return ignore ? `ignored (${ignore.id})` : null;
 }
 
 /** Start (or restart) watching containers that were just updated. Never throws. */
 export async function startWatches(items: WatchRequest[], now = new Date()): Promise<void> {
+  let started = 0;
   for (const item of items) {
     try {
+      const skip = skipWatchReason(item, now);
+      if (skip) {
+        agentLog('watch.skipped', { agent: WATCHDOG, container: item.container, reason: skip });
+        continue;
+      }
+      started++;
       updateStore((store) => {
         store.watches[item.container] = {
           container: item.container,
@@ -188,7 +210,7 @@ export async function startWatches(items: WatchRequest[], now = new Date()): Pro
       agentLog('watch.start-failed', { container: item.container, error: err instanceof Error ? err.message : String(err) });
     }
   }
-  if (items.length > 0) refreshPresence();
+  if (started > 0) refreshPresence();
 }
 
 function closeWatch(container: string, outcome: string, fields: Record<string, string | number> = {}): void {

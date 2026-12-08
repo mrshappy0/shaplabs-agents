@@ -131,7 +131,7 @@ Five agents share one runner (`src/autonomy/monitor.ts`) and one workflow
 
 | Agent | Reads | Every | LLM |
 |---|---|---|---|
-| Tower sentinel | Unraid API: array, disks, parity history, notifications, UPS | 15 min | 10/day |
+| Tower sentinel | Unraid API: array, disks, parity history, notifications, UPS; Fix Common Problems' last scan (`/tmp/fix.common.problems/errors.json`, mounted read only) | 15 min | 10/day |
 | Media pipeline doctor | Radarr / Sonarr health + queue, Jellyfin activity log | 30 min | 6/day |
 | Network watcher | UniFi integration API: devices, clients | 15 min | 6/day |
 | Backup verifier | Unraid API: dated `ab_*` backup folders | 6 h | none |
@@ -142,7 +142,18 @@ finding is reported once a day at most; one that clears and comes back is new).
 Nothing new ends the wake. Something new goes to `monitorAgent` if the agent
 has a brain and budget, otherwise the rules post it. Agents without their env
 vars show as "not set up" in `/agents` and check again every few hours. All
-of them only read.
+of them only read. Unraid notifications and Fix Common Problems warnings are
+reported once while they stay, not every day.
+
+**Ignores and home notes** (`src/autonomy/ignores.ts`). In the channel chat the
+owner can say "ignore the thermostat battery", "what are you ignoring?" or
+"remember: the garage remotes are only locked on vacation". The chat agent
+turns that into an ignore (a `*` pattern over finding ids and titles, e.g.
+`battery:sensor.t6_pro_*`, `container:code` for the watchdog; optional end
+time) or a home note. Ignored findings are dropped before the rules or the
+brain see them; notes go into every brain prompt. Only `DISCORD_APPROVER_IDS`
+can change them (the gateway passes the author's id in the request context).
+Stored in `agent-state.json`; the presence message shows how many are active.
 
 ## Memory and conversation continuity
 

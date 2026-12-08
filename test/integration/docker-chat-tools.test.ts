@@ -80,9 +80,17 @@ describe('chat tools', () => {
 });
 
 describe('dockerManagerAgent wiring', () => {
-  it('has only the report-only check and the explicit apply tool, not the raw workflows', async () => {
+  it('has the report-only check, the explicit apply tool and the alert tools, not the raw workflows', async () => {
     const tools = await dockerManagerAgent.listTools();
-    expect(Object.keys(tools).sort()).toEqual(['applyDockerUpdates', 'checkDockerUpdates']);
+    expect(Object.keys(tools).sort()).toEqual([
+      'addAgentHomeNote',
+      'applyDockerUpdates',
+      'checkDockerUpdates',
+      'ignoreAgentAlerts',
+      'listAgentAlerts',
+      'removeAgentHomeNote',
+      'stopIgnoringAgentAlerts',
+    ]);
     const workflows = await dockerManagerAgent.listWorkflows();
     expect(Object.keys(workflows ?? {})).toEqual([]);
   });

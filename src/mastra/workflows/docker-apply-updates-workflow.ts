@@ -74,6 +74,8 @@ const confirmedContainerSchema = z.object({
   tag: z.string().describe('Image tag — passed to the update mutation'),
   localDigest: z.string(),
   remoteDigest: z.string(),
+  /** Running before the update. A stopped container stays stopped after one, which is not a regression. */
+  wasRunning: z.boolean().optional(),
 });
 
 const skippedContainerSchema = z.object({
@@ -95,6 +97,8 @@ const verificationSchema = z.object({
   remoteDigest: z.string().optional(),
   /** Image the container ran before this update. */
   previousDigest: z.string().optional(),
+  /** Running before the update (false: it was stopped, so it stays stopped). */
+  wasRunning: z.boolean().optional(),
   note: z.string().optional(),
 });
 
@@ -266,6 +270,7 @@ const preflightCheckStep = createStep({
         tag: live.tag,
         localDigest: reg.localDigest,
         remoteDigest: reg.remoteDigest ?? '',
+        wasRunning: live.state.toLowerCase() === 'running',
       });
     }
 
@@ -315,6 +320,7 @@ const applyOutcomeSchema = z.object({
   previousImageId: z.string(),
   newImageId: z.string().optional(),
   expectedImageId: z.string().describe('Remote digest seen at preflight'),
+  wasRunning: z.boolean().optional(),
 });
 
 type ApplyOutcome = z.infer<typeof applyOutcomeSchema>;
@@ -353,6 +359,7 @@ async function applyOne(container: z.infer<typeof confirmedContainerSchema>): Pr
     containerName: container.containerName,
     previousImageId: container.localDigest,
     expectedImageId: container.remoteDigest,
+    wasRunning: container.wasRunning,
   };
 
   const res = (await updateDockerContainer.execute!(
@@ -525,6 +532,7 @@ const verifyUpdatesStep = createStep({
           localDigest: o.newImageId,
           remoteDigest: o.expectedImageId,
           previousDigest: o.previousImageId,
+          wasRunning: o.wasRunning,
           note: dryRun ? 'Dry run — nothing changed.' : 'New image confirmed on Unraid.',
         });
       } else if (o.result === 'pending') {
@@ -596,7 +604,12 @@ const notifyDiscordStep = createStep({
       await startWatches(
         inputData.verification
           .filter((v) => v.verified)
-          .map((v) => ({ container: v.containerName, previousImageId: v.previousDigest, newImageId: v.localDigest })),
+          .map((v) => ({
+            container: v.containerName,
+            previousImageId: v.previousDigest,
+            newImageId: v.localDigest,
+            wasRunning: v.wasRunning,
+          })),
       );
     }
     try {

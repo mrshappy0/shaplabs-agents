@@ -28,6 +28,8 @@
  */
 
 import type { Mastra } from '@mastra/core/mastra';
+import { RequestContext } from '@mastra/core/request-context';
+import { DISCORD_USER_ID_KEY } from '../mastra/tools/agent-chat-tools';
 import { postMessage, chunkMessage } from '../utils/discord-bot';
 
 const INTENTS = 1 | 512 | 32768;
@@ -49,10 +51,16 @@ async function handleUserMessage(
   mastra: Mastra,
   channelId: string,
   content: string,
+  authorId: string,
 ): Promise<void> {
   const agent = mastra.getAgent('dockerManagerAgent');
 
+  // The author decides what the chat tools may change (approvers only).
+  const requestContext = new RequestContext();
+  requestContext.set(DISCORD_USER_ID_KEY, authorId);
+
   const result = await agent.generate(content, {
+    requestContext,
     memory: {
       resource: GATEWAY_RESOURCE_ID,
       thread: gatewayThreadId(channelId),
@@ -252,7 +260,7 @@ export function startDiscordGateway(mastra: Mastra): void {
             if (!text) return;
 
             setImmediate(() => {
-              handleUserMessage(mastra, channelId, text).catch((err) =>
+              handleUserMessage(mastra, channelId, text, msg.author.id).catch((err) =>
                 console.error('[discord-gateway] handleUserMessage error:', err),
               );
             });

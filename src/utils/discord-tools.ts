@@ -16,7 +16,10 @@ import type { z } from 'zod';
 import type { dockerReportSchema } from '../mastra/workflows/docker-update-cycle-workflow';
 import type { applyUpdatesReportSchema } from '../mastra/workflows/docker-apply-updates-workflow';
 import { postMessage, getMessage, editMessage, buildApprovalComponents, MAX_APPROVAL_BUTTONS } from './discord-bot';
-import { savePending, pruneExpired, findLivePending } from './discord-pending';
+import { savePending, pruneExpired, findLivePending, markReminded } from './discord-pending';
+
+/** A review-first update waiting this long gets a reminder (and again every this long). */
+export const WAITING_REMINDER_MS = 3 * 24 * 60 * 60 * 1000;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -77,8 +80,13 @@ export type NotifyMode = 'always' | 'actionable';
  * the same approval prompt every day. A new version re-prompts (and the older
  * buttons for that container stop working).
  *
+ * Review-first updates still waiting keep their warnings in the report. One
+ * waiting WAITING_REMINDER_MS or more gets a reminder: the daily check posts
+ * for it (and again every WAITING_REMINDER_MS while it waits).
+ *
  * mode "actionable" (the daily cron) posts nothing when there is nothing new:
- * no safe updates being applied, no new review-first updates and no errors.
+ * no safe updates being applied, no new review-first updates, no reminders
+ * and no errors.
  * mode "always" (/docker-check) always posts.
  *
  * One message per check: the report, with the approval buttons attached. When
@@ -94,9 +102,25 @@ export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode 
     const live = findLivePending(c.containerName);
     return !live || live.latestVersion !== c.latestVersion;
   });
-  const waitingReview = reviewFirst.filter((c) => !newReview.includes(c));
+  const now = Date.now();
+  const waitingReview = reviewFirst
+    .filter((c) => !newReview.includes(c))
+    .map((c) => {
+      const live = findLivePending(c.containerName);
+      const since = live?.createdAt ?? now;
+      const due =
+        now - since >= WAITING_REMINDER_MS && (!live?.remindedAt || now - live.remindedAt >= WAITING_REMINDER_MS);
+      return { c, days: Math.floor((now - since) / 86_400_000), due };
+    });
+  const reminders = waitingReview.filter((w) => w.due);
 
-  if (mode === 'actionable' && safeToUpdate.length === 0 && newReview.length === 0 && registryErrors.length === 0) {
+  if (
+    mode === 'actionable' &&
+    safeToUpdate.length === 0 &&
+    newReview.length === 0 &&
+    reminders.length === 0 &&
+    registryErrors.length === 0
+  ) {
     return null;
   }
 
@@ -104,28 +128,33 @@ export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode 
   if (registryErrors.length > 0) color = COLOR_RED;
   else if (reviewFirst.length > 0) color = COLOR_YELLOW;
 
+  // What needs the owner comes first; the routine "Updating now" list after it.
   const fields: DiscordEmbed['fields'] = [];
+
+  const reviewLine = (c: (typeof reviewFirst)[number]) => {
+    const warns = c.warnings.map(w => `  ⚠ ${w}`).join('\n');
+    return `• **${c.containerName}** \`${c.currentVersion}\` → \`${c.latestVersion}\`\n${warns}${infoLines(c.info)}`;
+  };
+
+  if (newReview.length > 0) {
+    fields.push({ name: `🟡 Review First (${newReview.length})`, value: trunc(newReview.map(reviewLine).join('\n')) });
+  }
+
+  if (waitingReview.length > 0) {
+    const lines = waitingReview
+      .map(({ c, days }) => `${reviewLine(c)}\n  ⏳ waiting ${days === 0 ? 'since today' : `${days} day${days === 1 ? '' : 's'}`}`)
+      .join('\n');
+    const name = reminders.length
+      ? `⏰ Reminder: still waiting for approval (${waitingReview.length}); use the buttons on the earlier check`
+      : `⏳ Still waiting for approval (${waitingReview.length})`;
+    fields.push({ name: name.slice(0, 256), value: trunc(lines) });
+  }
 
   if (safeToUpdate.length > 0) {
     const lines = safeToUpdate
       .map(c => `• **${c.containerName}** \`${c.currentVersion}\` → \`${c.latestVersion}\`\n  ${c.changesSummary}${infoLines(c.info)}`)
       .join('\n');
     fields.push({ name: `🟢 Updating now (${safeToUpdate.length})`, value: trunc(lines) });
-  }
-
-  if (newReview.length > 0) {
-    const lines = newReview
-      .map(c => {
-        const warns = c.warnings.map(w => `  ⚠ ${w}`).join('\n');
-        return `• **${c.containerName}** \`${c.currentVersion}\` → \`${c.latestVersion}\`\n${warns}${infoLines(c.info)}`;
-      })
-      .join('\n');
-    fields.push({ name: `🟡 Review First (${newReview.length})`, value: trunc(lines) });
-  }
-
-  if (waitingReview.length > 0) {
-    const lines = waitingReview.map(c => `• **${c.containerName}** → \`${c.latestVersion}\``).join('\n');
-    fields.push({ name: `⏳ Still waiting for approval (${waitingReview.length})`, value: trunc(lines) });
   }
 
   if (skip.length > 0) {
@@ -159,7 +188,7 @@ export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode 
     components = buildApprovalComponents(runId, pending);
   }
 
-  return send(
+  const id = await send(
     {
       title: '🐳 Docker Update Check',
       description: summary.headline,
@@ -170,6 +199,8 @@ export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode 
     },
     components,
   );
+  markReminded(reminders.map((w) => w.c.containerName), now);
+  return id;
 }
 
 // ── Apply-updates report formatter ────────────────────────────────────────────

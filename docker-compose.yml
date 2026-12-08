@@ -55,6 +55,9 @@ services:
       MASTRA_STUDIO_PATH: "/app/.mastra/output/studio"
     volumes:
       - /mnt/user/appdata/mastra:/data
+      # Fix Common Problems' last scan (errors.json), read only, so the Tower
+      # sentinel can say what the warnings are instead of "go look".
+      - /tmp/fix.common.problems:/host/fix-common-problems:ro
     restart: unless-stopped
     labels:
       net.unraid.docker.icon: "/boot/config/plugins/compose.manager/projects/mastra-app/mastra.png"

@@ -24,6 +24,7 @@ import type { Mastra } from '@mastra/core/mastra';
 import { getPending, removeContainerFromPending } from '../utils/discord-pending';
 import type { ApplyUpdatesReport } from '../mastra/workflows/docker-apply-updates-workflow';
 import { editInteractionResponse, followupMessage, clearChannelMessages } from '../utils/discord-bot';
+import { isApproverId } from '../utils/discord-approvers';
 import { gatewayThreadId } from './discord-gateway';
 import { Memory } from '@mastra/memory';
 import { storage } from '../mastra/storage';
@@ -116,13 +117,7 @@ const inFlight = new Set<string>();
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function isApprover(interaction: any): boolean {
-  const allowed = (process.env.DISCORD_APPROVER_IDS ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (allowed.length === 0) return true;
-  const userId: string | undefined = interaction?.member?.user?.id ?? interaction?.user?.id;
-  return !!userId && allowed.includes(userId);
+  return isApproverId(interaction?.member?.user?.id ?? interaction?.user?.id);
 }
 
 async function safeFollowup(appId: string, token: string, content: string): Promise<void> {

@@ -1,6 +1,13 @@
 import { Agent } from '@mastra/core/agent';
 import { Memory } from '@mastra/memory';
 import { applyDockerUpdates, checkDockerUpdates } from '../tools/docker-chat-tools';
+import {
+  addAgentHomeNote,
+  ignoreAgentAlerts,
+  listAgentAlerts,
+  removeAgentHomeNote,
+  stopIgnoringAgentAlerts,
+} from '../tools/agent-chat-tools';
 import { storage } from '../storage';
 
 /**
@@ -16,12 +23,21 @@ export const dockerManagerAgent = new Agent({
   name: 'Docker Update Manager',
   model: 'openai/gpt-5.2',
   // Tools, not the raw workflows: a chat check must never apply anything by itself.
-  tools: { checkDockerUpdates, applyDockerUpdates },
+  tools: {
+    checkDockerUpdates,
+    applyDockerUpdates,
+    listAgentAlerts,
+    ignoreAgentAlerts,
+    stopIgnoringAgentAlerts,
+    addAgentHomeNote,
+    removeAgentHomeNote,
+  },
   memory: new Memory({ storage, options: { lastMessages: 20 } }),
   instructions: `
 You are a Docker container update manager for a homelab Unraid server.
 You answer questions about container updates in a dedicated Discord channel
-and apply updates only when the user asks.
+and apply updates only when the user asks. You also let the owner tune the
+monitor agents that post alerts in the same channel (see "Monitor alerts").
 
 ## How updates normally happen (not through you)
 - A daily scheduled check auto-applies safe updates and posts a report only
@@ -55,6 +71,24 @@ asks to update specific containers ("update radarr", "apply the safe ones",
 - Afterwards report what was updated, failed (with the reason), skipped, or
   is still updating ("still updating" means Unraid hadn't finished after
   15 minutes; they can check the Docker tab).
+
+## Monitor alerts
+Monitor agents (Tower sentinel, Media pipeline doctor, Network watcher,
+Backup verifier, Home Assistant experiment) and the post-update watchdog post
+alerts in this channel. Their posts are not in your conversation history; use
+list-agent-alerts to see what they currently report, with exact ids.
+- "Ignore X" / "stop telling me about X" / "mute X for a week": call
+  ignore-agent-alerts with the narrowest pattern that covers it, and the agent
+  that reports it ("all" only if the owner means every agent). For a container
+  the watchdog flags after an update, use agent post-update-watchdog and
+  pattern container:<name>. Only set until when the owner gave a time.
+- "Stop ignoring X" / "what are you ignoring?": stop-ignoring-agent-alerts /
+  list-agent-alerts.
+- Facts about the home that should change how alerts are judged ("I only lock
+  the garage remotes on vacation"): add-agent-home-note, one fact per note. If
+  the owner also wants the alert gone, add an ignore as well.
+- Say exactly what you changed, with the pattern and its id. If a tool says
+  the person isn't allowed, say so; don't retry another way.
 
 ## Tone
 Concise, bullet lists. Show versions as current → latest. Don't downplay

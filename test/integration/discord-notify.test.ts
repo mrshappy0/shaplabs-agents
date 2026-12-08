@@ -2,7 +2,7 @@
  * notifyUpdateReport: what reaches the Discord channel after a check.
  */
 import { existsSync, rmSync } from 'node:fs';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DockerReport } from '../../src/mastra/workflows/docker-update-cycle-workflow';
 import { findLivePending } from '../../src/utils/discord-pending';
 import { notifyUpdateReport } from '../../src/utils/discord-tools';
@@ -81,6 +81,47 @@ describe('notifyUpdateReport', () => {
     const manual = posts(calls);
     expect(manual).toHaveLength(1);
     expect(manual[0].embeds[0].fields!.map((f) => f.name)).toEqual(['⏳ Still waiting for approval (1)']);
+  });
+
+  it('keeps the warnings on a waiting update and reminds about it after 3 days, then every 3 days', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const day = 24 * 3600_000;
+      const t0 = Date.parse('2026-12-05T18:00:00Z');
+      vi.setSystemTime(t0);
+      const calls = mockFetch([{ method: 'POST', match: DISCORD, respond: () => json({ id: 'm' }) }]);
+      const r = report({ reviewFirst: [review('redis')], safeToUpdate: [{ containerName: 'jackett', currentVersion: '1', latestVersion: '2', changesSummary: 'Indexer fixes.' }] });
+      await notifyUpdateReport(r, 'actionable');
+
+      // Day 1: jackett is updating, redis waits. Redis comes first, with its warning.
+      calls.length = 0;
+      vi.setSystemTime(t0 + day);
+      await notifyUpdateReport(r, 'actionable');
+      const [day1] = posts(calls);
+      expect(day1.embeds[0].fields!.map((f) => f.name)).toEqual(['⏳ Still waiting for approval (1)', '🟢 Updating now (1)']);
+      expect((day1.embeds[0].fields![0] as unknown as { value: string }).value).toMatch(/Major version bump[\s\S]*waiting 1 day$/);
+
+      // Day 2: nothing else to say → quiet.
+      calls.length = 0;
+      const waitingOnly = report({ reviewFirst: [review('redis')] });
+      vi.setSystemTime(t0 + 2 * day);
+      expect(await notifyUpdateReport(waitingOnly, 'actionable')).toBeNull();
+
+      // Day 3: reminder.
+      vi.setSystemTime(t0 + 3 * day);
+      expect(await notifyUpdateReport(waitingOnly, 'actionable')).toBe('m');
+      expect(posts(calls)[0].embeds[0].fields![0].name).toMatch(/^⏰ Reminder: still waiting for approval \(1\)/);
+      expect(posts(calls)[0].components).toBeUndefined();
+
+      // Day 4 and 5 quiet, day 6 reminds again.
+      calls.length = 0;
+      vi.setSystemTime(t0 + 4 * day);
+      expect(await notifyUpdateReport(waitingOnly, 'actionable')).toBeNull();
+      vi.setSystemTime(t0 + 6 * day);
+      expect(await notifyUpdateReport(waitingOnly, 'actionable')).toBe('m');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('re-prompts when a newer version replaces the one waiting for approval', async () => {
