@@ -26,6 +26,8 @@ export interface PendingContainer {
   currentVersion: string;
   latestVersion: string;
   warnings: string[];
+  /** Last time a daily check reminded about this waiting update (ms). */
+  remindedAt?: number;
 }
 
 interface PendingEntry {
@@ -73,15 +75,28 @@ export function savePending(
  * The live (not expired) approval for a container, if any. Used to avoid
  * re-posting an approval for an update that is already waiting.
  */
-export function findLivePending(containerName: string): (PendingContainer & { runId: string }) | null {
+export function findLivePending(
+  containerName: string,
+): (PendingContainer & { runId: string; createdAt: number }) | null {
   const store = readStore();
   const cutoff = Date.now() - PENDING_TTL_MS;
   for (const [runId, entry] of Object.entries(store)) {
     if (entry.createdAt < cutoff) continue;
     const hit = entry.containers.find((c) => c.containerName === containerName);
-    if (hit) return { ...hit, runId };
+    if (hit) return { ...hit, runId, createdAt: entry.createdAt };
   }
   return null;
+}
+
+/** Record that the waiting updates for these containers were just reminded about. */
+export function markReminded(containerNames: string[], at = Date.now()): void {
+  if (containerNames.length === 0) return;
+  const names = new Set(containerNames);
+  const store = readStore();
+  for (const entry of Object.values(store)) {
+    for (const c of entry.containers) if (names.has(c.containerName)) c.remindedAt = at;
+  }
+  writeStore(store);
 }
 
 /** Retrieve pending containers for a runId. Returns null if not found. */

@@ -4,7 +4,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { backupFindings } from '../../src/autonomy/monitors/backup-verifier';
-import { haBaseUrl, haFindings, type HaState } from '../../src/autonomy/monitors/ha-experiment';
+import { haBaseUrl, haFindings, mobileAppEntities, type HaState } from '../../src/autonomy/monitors/ha-experiment';
 import { fetchMedia, mediaFindings } from '../../src/autonomy/monitors/media-doctor';
 import { fetchNetwork, networkFindings } from '../../src/autonomy/monitors/network-watcher';
 import { fetchTower, hoursToFull, towerFindings, towerSentinel, type TowerData } from '../../src/autonomy/monitors/tower-sentinel';
@@ -119,6 +119,37 @@ describe('Tower sentinel rules', () => {
     expect(ids(towerFindings(tower({}, { notifications: [warn(minsAgo(10))] }), {}, now))).toEqual(['notification:hi']);
     // Alerts don't wait.
     expect(ids(towerFindings(tower({}, { notifications: [{ ...warn(minsAgo(1)), importance: 'ALERT' }] }), {}, now))).toEqual(['notification:hi']);
+  });
+
+  it("reports each Fix Common Problems warning from its last scan, once, without the update nags", () => {
+    const fcpNote = { id: 'Fix_Common_Problems___Tower_1.notify', title: 'Fix Common Problems - Tower', subject: 'Warnings have been found with your server.(Tower)', description: 'Investigate at Settings / User Utilities / Fix Common Problems', importance: 'WARNING', timestamp: hoursAgo(2) };
+    const fcp = {
+      errors: null,
+      warnings: [
+        {
+          error: 'Share <b>backups</b> is an implied <em>array-only</em> share, but files / folders exist on the cache',
+          suggestion: "Set <b><em>Use Cache</em></b> appropriately, then rerun this analysis. <input type='button' value='backups Settings' onclick='x'>&nbsp;&nbsp;<a href='https://forums.unraid.net/x' target='_blank'>More Information</a>",
+        },
+        { error: 'Plugin <b>tailscale.plg</b> is not up to date', suggestion: "Upgrade the plugin here: <input type='button' value='Plugins'>" },
+        { error: 'Docker Application <b>radarr</b> has an update available for it', suggestion: 'x' },
+      ],
+      scannedAt: '2026-12-06T11:30:00.000Z',
+    };
+    const r = towerFindings(tower({}, { notifications: [fcpNote], fcp }), {}, now);
+    expect(r.findings).toEqual([
+      {
+        id: 'fcp:Share backups is an implied array-only share, but files / folders exist on the cache',
+        severity: 'warn',
+        title: 'Fix Common Problems: Share backups is an implied array-only share, but files / folders exist on the cache',
+        detail: 'Suggested fix: Set Use Cache appropriately, then rerun this analysis.',
+        once: true,
+      },
+    ]);
+    expect(r.context?.join('\n')).toMatch(/2 plugin\/container update\(s\).*left out/);
+
+    // No scan to read (not mounted): the generic notification, reported once.
+    const plain = towerFindings(tower({}, { notifications: [fcpNote], fcp: null }), {}, now);
+    expect(plain.findings.map((f) => [f.id, f.once])).toEqual([[`notification:${fcpNote.id}`, true]]);
   });
 
   it('flags a UPS on battery', () => {
@@ -323,6 +354,31 @@ describe('Home Assistant experiment rules', () => {
       night,
     );
     expect(r.findings.map((f) => f.title)).toEqual(['Front door sensor battery at 9%', 'Front door has been unlocked for 4 h at night']);
+  });
+
+  it("leaves out phone batteries (the Companion app's entities)", () => {
+    const r = haFindings(
+      [
+        st('sensor.ivoris_iphone_battery_level', '5', 1, { device_class: 'battery' }),
+        st('sensor.door_battery', '9', 1, { device_class: 'battery', friendly_name: 'Front door sensor' }),
+      ],
+      'UTC',
+      { baselined: true },
+      now,
+      { skipBattery: new Set(['sensor.ivoris_iphone_battery_level']) },
+    );
+    expect(r.findings.map((f) => f.id)).toEqual(['battery:sensor.door_battery']);
+  });
+
+  it('reads the Companion app entities with a template, and carries on without them if that fails', async () => {
+    const calls = mockFetch([
+      { method: 'POST', match: 'http://ha.test/api/template', respond: () => json(['sensor.iphone_battery_level', 'sensor.iphone_battery_state']) },
+    ]);
+    expect([...(await mobileAppEntities('http://ha.test', { Authorization: 'Bearer t' }))]).toEqual(['sensor.iphone_battery_level', 'sensor.iphone_battery_state']);
+    expect(JSON.parse(calls[0].body!).template).toMatch(/integration_entities\('mobile_app'\)/);
+
+    mockFetch([{ method: 'POST', match: 'http://ha.test/api/template', respond: () => new Response('nope', { status: 401 }) }]);
+    expect((await mobileAppEntities('http://ha.test', {})).size).toBe(0);
   });
 
   it('does not flag an unlocked door during the day', () => {

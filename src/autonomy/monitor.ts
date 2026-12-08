@@ -7,7 +7,8 @@
  *   1. senses ($0): the agent's own code reads its APIs and turns what it sees
  *      into findings with stable ids (plus whatever baselines it keeps in
  *      `memory`).
- *   2. dedupe: a finding already reported (or deliberately let go) in the last
+ *   2. filter and dedupe: a finding the owner told us to ignore (ignores.ts)
+ *      is dropped. A finding already reported (or deliberately let go) in the last
  *      day isn't new. Findings that went away are forgotten, so they're new
  *      again if they come back.
  *   3. nothing new → schedule the next routine check. Most wakes end here.
@@ -21,6 +22,7 @@ import { z } from 'zod';
 import { AGENTS, MONITOR_IDS, type AgentId } from './config';
 import { agentLog, checkLlmBudget, isPaused, postAlert, recordLlmRun } from './budget';
 import { refreshPresence } from './presence';
+import { activeIgnores, findIgnore, homeNoteLines } from './ignores';
 import { claimWake, scheduleNextCheck, scheduleSenseCheck } from './schedule';
 import { monitorState, readStore, updateStore } from './state';
 
@@ -30,6 +32,8 @@ export interface Finding {
   severity: 'warn' | 'alert';
   title: string;
   detail: string;
+  /** Report once while it stays present, instead of again every realertHours. */
+  once?: boolean;
 }
 
 export interface SenseContext {
@@ -154,11 +158,15 @@ export async function runMonitor(def: MonitorDef, think: MonitorThink, now: Date
   const fresh = updateStore((store) => {
     const m = monitorState(store, agent);
     m.memory = memory;
+    // Ignored findings are dropped entirely: not alerted, not counted as open.
+    const ignores = activeIgnores(store, now);
+    result.findings = result.findings.filter((f) => !findIgnore(ignores, agent, [f.id, f.title]));
     const ids = new Set(result.findings.map((f) => f.id));
     for (const id of Object.keys(m.seen)) if (!ids.has(id)) delete m.seen[id];
     return result.findings.filter((f) => {
       const seen = m.seen[f.id];
-      return !seen || now.getTime() - new Date(seen.handledAt).getTime() >= realertMs;
+      if (!seen) return true;
+      return !f.once && now.getTime() - new Date(seen.handledAt).getTime() >= realertMs;
     });
   });
 
@@ -226,7 +234,8 @@ export async function runMonitor(def: MonitorDef, think: MonitorThink, now: Date
 
 function brainPrompt(def: MonitorDef, result: SenseResult, fresh: Finding[], wakesLeft: number): string {
   const limits = AGENTS[def.agent];
-  const notes = monitorState(readStore(), def.agent).notes ?? [];
+  const store = readStore();
+  const notes = monitorState(store, def.agent).notes ?? [];
   const known = result.findings.filter((f) => !fresh.includes(f));
   return [
     `You are the ${limits.label}. ${def.brainHint}`,
@@ -236,6 +245,7 @@ function brainPrompt(def: MonitorDef, result: SenseResult, fresh: Finding[], wak
     known.length ? `\nStill present, already reported:\n${known.map((f) => `- ${f.title}`).join('\n')}` : '',
     result.context?.length ? `\nContext (background only, not problems to report):\n${result.context.map((c) => `- ${c}`).join('\n')}` : '',
     notes.length ? `\nYour recent decisions:\n${notes.map((n) => `- ${n}`).join('\n')}` : '',
+    ...homeNoteLines(store),
     '',
     `Routine checks run every ${limits.cadenceMin} min. nextCheckMinutes may be ${limits.llmMinDelayMin}–${limits.maxDelayMin}, or null.`,
     `LLM calls left today for you: ${wakesLeft - 1}.`,

@@ -12,6 +12,7 @@ import { AGENT_IDS, AGENTS, dailyBudgetUsd } from './config';
 import { agentLog } from './budget';
 import { agentState, globalToday, readStore, updateStore, type AgentStore } from './state';
 import { MONITOR_WORKFLOW_ID } from './config';
+import { activeIgnores } from './ignores';
 
 export const PRESENCE_TIMING = { minIntervalMs: 60_000 };
 
@@ -60,6 +61,9 @@ export function renderStatus(store: AgentStore, now = new Date()): string {
     ].filter(Boolean);
     lines.push(parts.join(' · '));
   }
+
+  const ignoring = activeIgnores(store, now).length;
+  if (ignoring > 0) lines.push(`🔕 Ignoring ${ignoring} thing${ignoring === 1 ? '' : 's'} (ask "what are you ignoring?")`);
 
   const spent = globalToday(store, now).spendUsd;
   lines.push(`💸 Today: ~$${spent.toFixed(3)} of $${dailyBudgetUsd().toFixed(2)}${spent >= dailyBudgetUsd() ? ' (cap reached: rules only)' : ''}`);

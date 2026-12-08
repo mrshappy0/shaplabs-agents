@@ -11,6 +11,17 @@ export async function getJson<T>(url: string, headers: Record<string, string> = 
   return (await res.json()) as T;
 }
 
+export async function postText(url: string, body: unknown, headers: Record<string, string> = {}, timeoutMs = 15_000): Promise<string> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
+  return res.text();
+}
+
 export async function getText(url: string, headers: Record<string, string> = {}, timeoutMs = 15_000): Promise<string> {
   const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);

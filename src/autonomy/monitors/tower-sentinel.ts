@@ -14,11 +14,18 @@
  *     NOTIFICATION_SETTLE_MIN waits for the next check, so a clear can arrive.
  *   - UPS not on mains, or its battery needs replacing
  *
+ * Notifications are reported once while they stay unread, not every day.
+ * Fix Common Problems' notification only says "warnings found", so its last
+ * scan (errors.json, mounted read only) is read instead and each warning
+ * becomes its own finding. Its "update available" lines are left out: the
+ * update agent handles containers, and plugin updates aren't problems.
+ *
  * Each part is a separate query, so a field an older Unraid API doesn't have
  * only blinds that part (it's listed in the brain's context as a gap, not a
  * fault). The UPS query fails on a server with no UPS, so a failed UPS read
  * is left out of the brain's context: otherwise it reports a "UPS failure".
  */
+import { readFileSync, statSync } from 'node:fs';
 import type { MonitorDef, Finding, SenseContext, SenseResult } from '../monitor';
 import { unraidQuery } from '../http';
 
@@ -34,6 +41,48 @@ interface ArrayDisk {
   rotational: boolean | null;
 }
 
+/** Fix Common Problems' last scan, as the plugin writes it. */
+export interface FcpScan {
+  errors: Array<{ error: string; suggestion?: string }> | null;
+  warnings: Array<{ error: string; suggestion?: string }> | null;
+  /** When the scan ran (the file's mtime). */
+  scannedAt?: string;
+}
+
+export function fcpScanPath(): string {
+  return process.env.FCP_ERRORS_PATH ?? '/host/fix-common-problems/errors.json';
+}
+
+/** The last Fix Common Problems scan, or null when it can't be read (not mounted, no scan yet). */
+export function readFcpScan(path = fcpScanPath()): FcpScan | null {
+  try {
+    const scan = JSON.parse(readFileSync(path, 'utf8')) as FcpScan;
+    return { errors: scan.errors ?? null, warnings: scan.warnings ?? null, scannedAt: statSync(path).mtime.toISOString() };
+  } catch {
+    return null;
+  }
+}
+
+/** HTML from the plugin (bold names, buttons, links) to plain text. */
+export function fcpText(html: string): string {
+  return html
+    .replace(/<input[^>]*>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/More Information/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Update nags the plugin counts as warnings: containers (the update agent's job) and plugins. */
+const FCP_UPDATE_NAG = /has an update available|is not up to date/i;
+
+const isFcpNotification = (n: { id: string; title: string }) => /fix.common.problems/i.test(`${n.id} ${n.title}`);
+
 export interface TowerData {
   array?: {
     state: string;
@@ -45,6 +94,8 @@ export interface TowerData {
   parityHistory?: Array<{ date: string | null; duration: number | null; errors: number | null; status: string }>;
   notifications?: Array<{ id: string; title: string; subject: string; description: string; importance: string; timestamp: string | null }>;
   ups?: Array<{ name: string; status: string; battery: { chargeLevel: number; health: string } }>;
+  /** Fix Common Problems' last scan, read from disk (not the API). */
+  fcp?: FcpScan | null;
 }
 
 /** Minutes a WARNING notification waits for Unraid's own "returned to normal" before it counts. */
@@ -213,11 +264,16 @@ export function towerFindings(data: TowerData, mem: TowerMemory, now: Date): Sen
     }
     // Give a fresh warning a few minutes for Unraid to post that it cleared.
     if (n.importance !== 'ALERT' && Number.isFinite(ts) && now.getTime() - ts < NOTIFICATION_SETTLE_MIN * 60_000) continue;
+    if (isFcpNotification(n) && data.fcp) {
+      fcpFindings(data.fcp, add, context);
+      continue;
+    }
     add({
       id: `notification:${n.id}`,
       severity: n.importance === 'ALERT' ? 'alert' : 'warn',
       title: `Unraid: ${n.subject || n.title}`.slice(0, 120),
       detail: `${n.description}`.slice(0, 300),
+      once: true,
     });
   }
 
@@ -231,6 +287,33 @@ export function towerFindings(data: TowerData, mem: TowerMemory, now: Date): Sen
   }
 
   return { findings, context };
+}
+
+/** One finding per Fix Common Problems error or warning, update nags left out. */
+function fcpFindings(scan: FcpScan, add: (f: Finding) => void, context: string[]): void {
+  const items = [
+    ...(scan.errors ?? []).map((e) => ({ ...e, severity: 'alert' as const })),
+    ...(scan.warnings ?? []).map((e) => ({ ...e, severity: 'warn' as const })),
+  ];
+  let nags = 0;
+  for (const item of items) {
+    const text = fcpText(item.error);
+    if (!text) continue;
+    if (FCP_UPDATE_NAG.test(text)) {
+      nags++;
+      continue;
+    }
+    const suggestion = item.suggestion ? fcpText(item.suggestion) : '';
+    add({
+      id: `fcp:${text}`.slice(0, 200),
+      severity: item.severity,
+      title: `Fix Common Problems: ${text}`.slice(0, 160),
+      detail: (suggestion ? `Suggested fix: ${suggestion}` : 'Details in Settings → User Utilities → Fix Common Problems.').slice(0, 300),
+      once: true,
+    });
+  }
+  const when = scan.scannedAt ? ` (scan of ${scan.scannedAt.slice(0, 16)} UTC)` : '';
+  if (nags) context.push(`Fix Common Problems also lists ${nags} plugin/container update(s)${when}; not problems, left out.`);
 }
 
 function hrs(seconds: number): string {
@@ -255,6 +338,7 @@ export const towerSentinel: MonitorDef = {
   missingConfig: () => (process.env.UNRAID_API_URL && process.env.UNRAID_API_KEY ? null : 'UNRAID_API_URL / UNRAID_API_KEY'),
   async sense({ now, memory }: SenseContext) {
     const { data, blind } = await fetchTower();
+    data.fcp = readFcpScan();
     const result = towerFindings(data, memory as TowerMemory, now);
     // No UPS = the UPS query fails. That's not news, and the brain reads it as a UPS fault.
     const gaps = blind.filter((b) => !b.startsWith('ups:'));

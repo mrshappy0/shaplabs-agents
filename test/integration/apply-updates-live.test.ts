@@ -107,6 +107,20 @@ describe('dockerApplyUpdatesWorkflow (live mutations, mocked Unraid)', () => {
     expect(readStore().watches.radarr).toMatchObject({ previousImageId: 'sha256:old', newImageId: 'sha256:new' });
   });
 
+  it('does not watch a container that was stopped before its update (it stays stopped)', async () => {
+    mockFetch(
+      fakeUnraid([{ id: 'c1', name: 'code', image: 'lscr.io/linuxserver/code-server:latest', imageId: 'sha256:old', state: 'EXITED' }], {
+        code: 'swap',
+      }),
+    );
+
+    const report = await run(['code']);
+
+    expect(report.succeeded.map((s) => s.containerName)).toEqual(['code']);
+    expect(report.verification[0]).toMatchObject({ containerName: 'code', wasRunning: false });
+    expect(readStore().watches.code).toBeUndefined();
+  });
+
   it('reports a failure when Unraid "succeeds" but the image did not change', async () => {
     // The update_container script exits 0 when the pull fails; this used to be reported as a success.
     mockFetch(

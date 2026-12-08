@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, resolve } from 'node:path';
 import { dataDir } from '../utils/update-log';
 import type { AgentId } from './config';
+import type { HomeNote, Ignore } from './ignores';
 
 export interface DayUsage {
   /** UTC date, YYYY-MM-DD. */
@@ -83,6 +84,10 @@ export interface AgentStore {
   watches: Record<string, Watch>;
   monitors: Partial<Record<AgentId, MonitorState>>;
   presence?: { channelId: string; messageId: string };
+  /** Things the owner told the agents to ignore (see ignores.ts). */
+  ignores?: Ignore[];
+  /** Notes about the home the owner gave the agents (see ignores.ts). */
+  homeNotes?: HomeNote[];
 }
 
 export function agentStatePath(): string {

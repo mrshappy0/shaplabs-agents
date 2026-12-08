@@ -15,6 +15,7 @@ import {
   type MonitorDef,
   type MonitorThink,
 } from '../../src/autonomy/monitor';
+import { addHomeNote, addIgnore } from '../../src/autonomy/ignores';
 import { setWakeSender, type WakeEvent } from '../../src/autonomy/schedule';
 import { agentStatePath, readStore } from '../../src/autonomy/state';
 import { json, mockFetch, type RecordedCall } from '../helpers/fetch-mock';
@@ -110,6 +111,36 @@ describe('monitor runner', () => {
     expect(await fire(20, think)).toBe('quiet');
     expect(think).toHaveBeenCalledOnce();
     expect(posts()).toHaveLength(1);
+  });
+
+  it('drops findings the owner told it to ignore, before the brain sees them', async () => {
+    addIgnore({ agent: AGENT, pattern: 'disk1:*', reason: 'known' }, at(0));
+    findings = [disk3, hot];
+    const think = brain({});
+    expect(await fire(5, think)).toBe('brain-alert');
+    expect(think.mock.calls[0][0]).not.toMatch(/disk1/);
+    expect(posts()[0].embeds[0].description).not.toMatch(/disk1/);
+    expect(Object.keys(readStore().monitors[AGENT]!.seen)).toEqual([disk3.id]);
+
+    findings = [hot];
+    expect(await fire(20, think)).toBe('quiet');
+    expect(readStore().monitors[AGENT]?.lastOutcome).toBe('all clear');
+  });
+
+  it('reports a "once" finding a single time while it stays, others again after a day', async () => {
+    findings = [{ ...disk3, once: true }, hot];
+    const think = brain({});
+    await fire(5, think);
+    expect(await fire(25 * 60, think)).toBe('brain-alert');
+    expect(think.mock.calls[1][0]).toMatch(/New findings:\n- \[warn\] disk1 is running hot[\s\S]*Still present, already reported:\n- disk3/);
+  });
+
+  it("gives the brain the owner's home notes", async () => {
+    addHomeNote({ text: 'Disk 3 is an old spare.' }, at(0));
+    findings = [disk3];
+    const think = brain({});
+    await fire(5, think);
+    expect(think.mock.calls[0][0]).toMatch(/notes about the home[\s\S]*Disk 3 is an old spare/);
   });
 
   it('treats a finding that went away and came back as new', async () => {

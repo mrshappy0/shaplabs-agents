@@ -10,12 +10,13 @@
  *
  * Rules (the first run learns what's already broken, quietly):
  *   - an entity (incl. automations) newly unavailable for 1 h+
- *   - a battery under 15 %
+ *   - a battery under 15 %, except phones and other Companion-app devices
+ *     (mobile_app): a phone at 5 % is daily life, not a homelab problem
  *   - a lock unlocked, or a garage door open, for 1 h+ at night (22:00–06:00
  *     in HA's time zone)
  */
 import type { Finding, MonitorDef, SenseContext, SenseResult } from '../monitor';
-import { getJson } from '../http';
+import { getJson, postText } from '../http';
 
 export interface HaState {
   entity_id: string;
@@ -58,7 +59,12 @@ export function hourIn(timeZone: string, now: Date): number {
 
 const friendly = (s: HaState) => (typeof s.attributes.friendly_name === 'string' ? s.attributes.friendly_name : s.entity_id);
 
-export function haFindings(states: HaState[], timeZone: string, mem: HaMemory, now: Date): SenseResult {
+export interface HaOptions {
+  /** Entities whose battery isn't worth a finding (the Companion app's phones). */
+  skipBattery?: Set<string>;
+}
+
+export function haFindings(states: HaState[], timeZone: string, mem: HaMemory, now: Date, opts: HaOptions = {}): SenseResult {
   const findings: Finding[] = [];
   mem.knownUnavailable ??= {};
   const night = (() => {
@@ -83,7 +89,7 @@ export function haFindings(states: HaState[], timeZone: string, mem: HaMemory, n
       continue;
     }
 
-    if (s.attributes.device_class === 'battery' && domain === 'sensor') {
+    if (s.attributes.device_class === 'battery' && domain === 'sensor' && !opts.skipBattery?.has(s.entity_id)) {
       const pct = Number(s.state);
       if (Number.isFinite(pct) && pct < 15) {
         findings.push({ id: `battery:${s.entity_id}`, severity: 'warn', title: `${friendly(s)} battery at ${pct}%`, detail: s.entity_id });
@@ -129,17 +135,33 @@ export function haFindings(states: HaState[], timeZone: string, mem: HaMemory, n
   };
 }
 
+/**
+ * Entities of the Companion app (phones, tablets), read with a template
+ * (read only). Empty when it can't be read: then phone batteries count again,
+ * which is the old behavior, not a blind spot.
+ */
+export async function mobileAppEntities(base: string, headers: Record<string, string>): Promise<Set<string>> {
+  try {
+    const text = await postText(`${base}/api/template`, { template: "{{ integration_entities('mobile_app') | tojson }}" }, headers);
+    const list = JSON.parse(text) as unknown;
+    return new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
 export const haExperiment: MonitorDef = {
   agent: 'ha-experiment',
   missingConfig: () => (haBaseUrl() && token() ? null : 'HOME_ASSISTANT_URL (or HOME_ASSISTANT_MCP_URL) / HOME_ASSISTANT_ACCESS_TOKEN'),
   async sense({ now, memory }: SenseContext) {
     const base = haBaseUrl()!;
     const headers = { Authorization: `Bearer ${token()}` };
-    const [states, config] = await Promise.all([
+    const [states, config, phones] = await Promise.all([
       getJson<HaState[]>(`${base}/api/states`, headers, 20_000),
       getJson<{ time_zone?: string }>(`${base}/api/config`, headers),
+      mobileAppEntities(base, headers),
     ]);
-    return haFindings(states, config.time_zone ?? 'UTC', memory as HaMemory, now);
+    return haFindings(states, config.time_zone ?? 'UTC', memory as HaMemory, now, { skipBattery: phones });
   },
   realertHours: 72,
   brainHint:
