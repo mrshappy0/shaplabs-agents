@@ -24,6 +24,7 @@ Fill in `.env`. Every variable is described below.
 | Variable | Description |
 |---|---|
 | `OPENAI_API_KEY` | API key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys). The classifier agent uses `gpt-5-mini`; the manager agent uses `gpt-5.2`. |
+| `OWNER_TIME_ZONE` | Optional. Your IANA time zone, default `America/Denver`. The chat (manager) agent is told the current time in this zone (refreshed at most every 15 minutes) through Mastra's `TimeSignalProvider`; it uses it to turn "mute this for a week" into an end time. An invalid name logs a warning and falls back to the default. |
 
 ### Unraid API
 
