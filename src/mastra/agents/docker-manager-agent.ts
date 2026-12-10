@@ -32,7 +32,11 @@ export const dockerManagerAgent = new Agent({
     addAgentHomeNote,
     removeAgentHomeNote,
   },
-  memory: new Memory({ storage, options: { lastMessages: 20 } }),
+  // History is bounded by tokens, not message count: one update report can be
+  // bigger than twenty chat lines. The budget covers instructions + history +
+  // the current turn; when it is exceeded, the oldest 25% of the budget is
+  // dropped from context (it stays in storage).
+  memory: new Memory({ storage, options: { messageHistory: { maxTokens: 32_000 } } }),
   instructions: `
 You are a Docker container update manager for a homelab Unraid server.
 You answer questions about container updates in a dedicated Discord channel
