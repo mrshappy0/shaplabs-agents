@@ -31,6 +31,7 @@ import type { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import { DISCORD_USER_ID_KEY } from '../mastra/tools/agent-chat-tools';
 import { postMessage, chunkMessage } from '../utils/discord-bot';
+import { CHAT_TIMEOUT, isAgentTimeout } from '../mastra/agents/timeouts';
 
 const INTENTS = 1 | 512 | 32768;
 
@@ -85,6 +86,7 @@ async function handleUserMessage(
     // a tool call plus the answer. Mastra's default of 5 steps ran out before
     // the answer, so the owner got no reply at all.
     maxSteps: CHAT_MAX_STEPS,
+    modelSettings: { timeout: CHAT_TIMEOUT },
     memory: {
       resource: GATEWAY_RESOURCE_ID,
       thread: gatewayThreadId(channelId),
@@ -97,6 +99,14 @@ async function handleUserMessage(
   for (const chunk of chunkMessage(text)) {
     await postMessage(channelId, { content: chunk });
   }
+}
+
+/** What the owner sees when a chat run throws instead of answering. */
+export function chatErrorReply(err: unknown): string {
+  if (isAgentTimeout(err)) {
+    return 'Sorry, the AI model took too long to answer, so I gave up on that one. Try again in a minute.';
+  }
+  return 'Sorry, something went wrong while I was working on that, so I have no answer. Try again, and check the logs if it keeps happening.';
 }
 
 // ── Gateway connection ────────────────────────────────────────────────────────
@@ -284,9 +294,13 @@ export function startDiscordGateway(mastra: Mastra): void {
             if (!text) return;
 
             setImmediate(() => {
-              handleUserMessage(mastra, channelId, text, msg.author.id).catch((err) =>
-                console.error('[discord-gateway] handleUserMessage error:', err),
-              );
+              handleUserMessage(mastra, channelId, text, msg.author.id).catch(async (err) => {
+                console.error('[discord-gateway] handleUserMessage error:', err);
+                // A failed run must still answer, or the owner is left waiting.
+                await postMessage(channelId, { content: chatErrorReply(err) }).catch((postErr) =>
+                  console.error('[discord-gateway] could not post the error reply:', postErr),
+                );
+              });
             });
           }
           return;
