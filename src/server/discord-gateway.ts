@@ -47,6 +47,26 @@ export function gatewayThreadId(channelId: string): string {
 
 // ── Message handler ───────────────────────────────────────────────────────────
 
+export const CHAT_MAX_STEPS = 12;
+
+type ToolResultLike = { payload?: { toolName?: string; result?: unknown; isError?: boolean } };
+
+/**
+ * When the agent stopped without writing an answer (out of steps), say what
+ * its tools did, so a request never ends in silence.
+ */
+export function fallbackReply(result: { toolResults?: ToolResultLike[]; steps?: Array<{ toolResults?: ToolResultLike[] }> }): string {
+  const all = result.steps?.length ? result.steps.flatMap((s) => s.toolResults ?? []) : (result.toolResults ?? []);
+  const lines = all.map(({ payload }) => {
+    const r = payload?.result as { message?: unknown; text?: unknown } | undefined;
+    const said = typeof r?.message === 'string' ? r.message : typeof r?.text === 'string' ? r.text.split('\n')[0] : payload?.isError ? 'failed' : 'done';
+    return `• ${payload?.toolName ?? 'tool'}: ${said}`;
+  });
+  return lines.length
+    ? `I ran out of steps before I could answer. What I did:\n${lines.join('\n')}`
+    : "Sorry, I couldn't come up with an answer to that. Try asking again, one thing at a time.";
+}
+
 async function handleUserMessage(
   mastra: Mastra,
   channelId: string,
@@ -61,13 +81,17 @@ async function handleUserMessage(
 
   const result = await agent.generate(content, {
     requestContext,
+    // One message can ask for several things (three ignores and a note), each
+    // a tool call plus the answer. Mastra's default of 5 steps ran out before
+    // the answer, so the owner got no reply at all.
+    maxSteps: CHAT_MAX_STEPS,
     memory: {
       resource: GATEWAY_RESOURCE_ID,
       thread: gatewayThreadId(channelId),
     },
   });
 
-  const text = result.text?.trim();
+  const text = result.text?.trim() || fallbackReply(result);
   if (!text) return;
 
   for (const chunk of chunkMessage(text)) {

@@ -83,6 +83,30 @@ export function looksLikeAppVersion(raw: string): boolean {
   return /^\d+\.\d+/.test(v);
 }
 
+/**
+ * Why Unraid can't update this container, or null when it can. Unraid updates
+ * a container by recreating it from its dockerMan template, so it can't update
+ * one without a template, nor one a compose stack created (even when an old
+ * template with the same name is still lying around: Unraid "finishes" and
+ * nothing changes).
+ */
+export function notUpdatableByUnraid(c: {
+  templatePath: string | null;
+  composeProject?: string | null;
+  composeFile?: string | null;
+}): string | null {
+  if (c.composeProject) {
+    return (
+      `Part of the "${c.composeProject}" compose stack${c.composeFile ? ` (${c.composeFile})` : ''}, so Unraid ` +
+      "can't update it; update it with docker compose there."
+    );
+  }
+  if (c.templatePath === null) {
+    return 'No Unraid template (managed elsewhere, e.g. a compose stack); update it where it is defined.';
+  }
+  return null;
+}
+
 export const listDockerContainers = createTool({
   id: 'list-docker-containers',
   description:
@@ -116,6 +140,12 @@ export const listDockerContainers = createTool({
           'null means the container has no template (e.g. it belongs to a compose stack) and ' +
           'Unraid cannot update it.',
         ),
+        composeProject: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Docker Compose project the container belongs to (com.docker.compose.project label), or null.'),
+        composeFile: z.string().nullable().optional().describe('Its compose file, from the compose labels.'),
       }),
     ),
     totalCount: z.number(),
@@ -250,6 +280,8 @@ export const listDockerContainers = createTool({
             autoStart: c.autoStart,
             sourceUrl,
             templatePath: c.templatePath ?? null,
+            composeProject: labels['com.docker.compose.project'] || null,
+            composeFile: labels['com.docker.compose.project.config_files'] || null,
           };
         });
 

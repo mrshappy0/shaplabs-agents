@@ -15,8 +15,10 @@ import {
   addHomeNote,
   addIgnore,
   describeIgnore,
+  findIgnore,
   removeHomeNote,
   removeIgnore,
+  type Ignore,
 } from '../../autonomy/ignores';
 import { readStore } from '../../autonomy/state';
 import { refreshPresence } from '../../autonomy/presence';
@@ -34,7 +36,27 @@ function caller(context: unknown): { userId?: string; allowed: boolean } {
 
 const NOT_ALLOWED = 'Only the approvers in DISCORD_APPROVER_IDS can change what the agents ignore or remember.';
 
-const agentEnum = z.enum(['all', ...AGENT_IDS] as [string, ...string[]]);
+/**
+ * Which open findings a new ignore covers. A pattern that covers nothing open
+ * is usually a guess at the id format (e.g. "night:*garage*" for
+ * night:lock.ratgdo32_..._lock_remotes:...), so say so and list the open ids.
+ */
+export function coverage(ignore: Ignore): string {
+  const store = readStore();
+  const open = AGENT_IDS.flatMap((agent) =>
+    Object.entries(store.monitors[agent]?.seen ?? {}).map(([id, f]) => ({ agent, id, title: f.title })),
+  );
+  const hits = open.filter((f) => findIgnore([ignore], f.agent, [f.id, f.title]));
+  if (hits.length) return `It covers ${hits.length} open finding(s): ${hits.map((f) => `\`${f.id}\``).join(', ')}.`;
+  if (/^container:/i.test(ignore.pattern)) return 'It applies to future updates of that container.';
+  const ids = open.map((f) => `\`${f.id}\` (${f.title})`).slice(0, 15);
+  return (
+    'WARNING: it matches no open finding, so it may never match. Check the pattern against these open ids ' +
+    `and replace it if it was meant for one of them: ${ids.join('; ') || 'none open right now'}.`
+  );
+}
+
+const agentEnum =z.enum(['all', ...AGENT_IDS] as [string, ...string[]]);
 
 export const listAgentAlerts = createTool({
   id: 'list-agent-alerts',
@@ -84,7 +106,7 @@ export const ignoreAgentAlerts = createTool({
     try {
       const ignore = addIgnore({ ...input, until: input.until ?? undefined, by: who.userId });
       refreshPresence();
-      return { ok: true, message: `Ignoring ${describeIgnore(ignore)}` };
+      return { ok: true, message: `Ignoring ${describeIgnore(ignore)}. ${coverage(ignore)}` };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : String(err) };
     }

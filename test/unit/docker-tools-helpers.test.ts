@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractBreakingChanges,
+  notUpdatableByUnraid,
   parseComposePins,
   parseRegistry,
 } from '../../src/mastra/tools/docker-tools';
@@ -84,5 +85,15 @@ describe('extractBreakingChanges', () => {
 
   it('returns nothing for routine notes', () => {
     expect(extractBreakingChanges('- bump deps\n- fix crash on start', 'v1.0.1')).toEqual([]);
+  });
+});
+
+describe('notUpdatableByUnraid', () => {
+  it('lets Unraid update a template container, not a compose one or one without a template', () => {
+    expect(notUpdatableByUnraid({ templatePath: '/boot/config/plugins/dockerMan/templates-user/my-radarr.xml' })).toBeNull();
+    expect(notUpdatableByUnraid({ templatePath: null })).toMatch(/No Unraid template/);
+    expect(
+      notUpdatableByUnraid({ templatePath: '/boot/config/plugins/dockerMan/templates-user/my-x.xml', composeProject: 'tfstate', composeFile: null }),
+    ).toBe('Part of the "tfstate" compose stack, so Unraid can\'t update it; update it with docker compose there.');
   });
 });

@@ -216,7 +216,33 @@ describe('dockerApplyUpdatesWorkflow (live mutations, mocked Unraid)', () => {
 
     expect(report.succeeded).toEqual([]);
     expect(report.skipped).toEqual([expect.objectContaining({ containerName: 'mastra' })]);
-    expect(report.skipped[0].reason).toContain('no Unraid template');
+    expect(report.skipped[0].reason).toMatch(/no Unraid template/i);
+    expect(calls.filter(isMutation)).toHaveLength(0);
+  });
+
+  it('never sends a mutation for a compose container, even when an old Unraid template has its name', async () => {
+    // tailnet-terraform-state: Unraid "finished" twice and nothing changed.
+    const calls = mockFetch(
+      fakeUnraid(
+        [
+          {
+            id: 't1',
+            name: 'tailnet-terraform-state',
+            image: 'postgres:17.12-alpine',
+            imageId: 'sha256:old',
+            labels: { 'com.docker.compose.project': 'tfstate', 'com.docker.compose.project.config_files': '/mnt/user/appdata/tfstate-postgres/compose/docker-compose.yml' },
+          },
+        ],
+        { 'tailnet-terraform-state': 'noop' },
+      ),
+    );
+
+    const report = await run(['tailnet-terraform-state']);
+
+    expect(report.failed).toEqual([]);
+    expect(report.skipped[0].reason).toBe(
+      'Part of the "tfstate" compose stack (/mnt/user/appdata/tfstate-postgres/compose/docker-compose.yml), so Unraid can\'t update it; update it with docker compose there.',
+    );
     expect(calls.filter(isMutation)).toHaveLength(0);
   });
 
