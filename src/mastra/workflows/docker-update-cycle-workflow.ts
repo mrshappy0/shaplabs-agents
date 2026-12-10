@@ -25,6 +25,7 @@ import {
   resolveVersionFromDigest,
   takeRegistryStats,
   FLOATING_TAGS,
+  notUpdatableByUnraid,
   type CheckRegistryUpdatesOutput,
   type ResolveVersionOutput,
 } from '../tools/docker-tools';
@@ -122,6 +123,8 @@ const containerSchema = z.object({
   status: z.string(),
   sourceUrl: z.string().nullable(),
   templatePath: z.string().nullable(),
+  composeProject: z.string().nullable().optional(),
+  composeFile: z.string().nullable().optional(),
   /** App version declared by the new image's labels (set once an update is found). */
   remoteVersion: z.string().nullable().optional(),
 });
@@ -857,12 +860,9 @@ const classifyUpdatesStep = createStep({
         rebuild || !c.changelog
           ? undefined
           : changelogBetween(c.changelog, c.runningVersion, target, isPrerelease(c.tag)) || undefined;
-      const cls =
-        c.templatePath === null
-          ? {
-              bucket: 'skip' as const,
-              reasons: ['No Unraid template (managed elsewhere, e.g. a compose stack); update it where it is defined.'],
-            }
+      const unmanaged = notUpdatableByUnraid(c);
+      const cls = unmanaged
+          ? { bucket: 'skip' as const, reasons: [unmanaged] }
           : classifyUpdate({
               containerName: c.name,
               image: c.image,

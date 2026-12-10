@@ -38,6 +38,7 @@ import {
   listDockerContainers,
   checkRegistryUpdates,
   updateDockerContainer,
+  notUpdatableByUnraid,
   type ListDockerContainersOutput,
   type CheckRegistryUpdatesOutput,
   type UpdateDockerContainerOutput,
@@ -185,13 +186,9 @@ const preflightCheckStep = createStep({
         });
         continue;
       }
-      if (live.templatePath === null) {
-        skipped.push({
-          containerName: candidate.containerName,
-          reason:
-            'Container has no Unraid template (it is managed elsewhere, e.g. a compose stack), ' +
-            'so Unraid cannot update it. Update it where it is defined.',
-        });
+      const unmanaged = notUpdatableByUnraid(live);
+      if (unmanaged) {
+        skipped.push({ containerName: candidate.containerName, reason: unmanaged });
         continue;
       }
       if (live.digestPin) {

@@ -15,7 +15,8 @@ import {
   removeHomeNote,
   removeIgnore,
 } from '../../src/autonomy/ignores';
-import { agentStatePath, readStore } from '../../src/autonomy/state';
+import { agentStatePath, readStore, updateStore } from '../../src/autonomy/state';
+import { fallbackReply } from '../../src/server/discord-gateway';
 import { skipWatchReason } from '../../src/autonomy/watchdog';
 import {
   addAgentHomeNote,
@@ -135,10 +136,48 @@ describe('chat tools', () => {
     expect(readStore().homeNotes ?? []).toEqual([]);
   });
 
+  it('say which open findings an ignore covers, and warn when it covers none', async () => {
+    const lockId = 'night:lock.ratgdo32_b1e6a4_lock_remotes:2026-12-03T19:12:12.692314+00:00';
+    updateStore((s) => {
+      s.monitors['ha-experiment'] = {
+        memory: {},
+        seen: { [lockId]: { firstAt: now.toISOString(), handledAt: now.toISOString(), title: 'Garage Door Lock remotes has been unlocked for 107 h at night' } },
+      };
+    });
+    // The pattern the agent guessed on Dec 8: "garage" is only in the title, and the title doesn't start with "night:".
+    const guess = await run(ignoreAgentAlerts, { agent: 'all', pattern: 'night:*garage*remote*:*', reason: 'r', until: null }, asUser('o'));
+    expect(guess.message).toMatch(/WARNING: it matches no open finding[\s\S]*night:lock\.ratgdo32_b1e6a4_lock_remotes/);
+
+    const right = await run(ignoreAgentAlerts, { agent: 'ha-experiment', pattern: 'night:lock.ratgdo32_b1e6a4_lock_remotes:*', reason: 'r', until: null }, asUser('o'));
+    expect(right.message).toMatch(/covers 1 open finding/);
+
+    const container = await run(ignoreAgentAlerts, { agent: 'post-update-watchdog', pattern: 'container:code', reason: 'r', until: null }, asUser('o'));
+    expect(container.message).toMatch(/future updates/);
+  });
+
   it('report a bad request instead of throwing', async () => {
     expect(await run(ignoreAgentAlerts, { agent: 'all', pattern: '*', reason: 'r', until: null }, asUser('anyone'))).toMatchObject({
       ok: false,
       message: expect.stringMatching(/ignore everything/),
     });
+  });
+});
+
+describe('chat reply when the agent runs out of steps', () => {
+  it('lists what the tools did instead of staying silent', () => {
+    const tr = (toolName: string, result: unknown) => ({ payload: { toolName, result } });
+    const text = fallbackReply({
+      steps: [
+        { toolResults: [tr('ignoreAgentAlerts', { ok: true, message: 'Ignoring i1: `battery:*thermostat*`' })] },
+        { toolResults: [tr('listAgentAlerts', { text: 'Ignoring:\n- i1' }), tr('checkDockerUpdates', { report: {} })] },
+      ],
+    });
+    expect(text).toBe(
+      'I ran out of steps before I could answer. What I did:\n' +
+        '• ignoreAgentAlerts: Ignoring i1: `battery:*thermostat*`\n' +
+        '• listAgentAlerts: Ignoring:\n' +
+        '• checkDockerUpdates: done',
+    );
+    expect(fallbackReply({ steps: [] })).toMatch(/couldn't come up with an answer/);
   });
 });

@@ -77,9 +77,16 @@ Monitor agents (Tower sentinel, Media pipeline doctor, Network watcher,
 Backup verifier, Home Assistant experiment) and the post-update watchdog post
 alerts in this channel. Their posts are not in your conversation history; use
 list-agent-alerts to see what they currently report, with exact ids.
-- "Ignore X" / "stop telling me about X" / "mute X for a week": call
-  ignore-agent-alerts with the narrowest pattern that covers it, and the agent
-  that reports it ("all" only if the owner means every agent). For a container
+- These requests never need an update check: don't call
+  check-docker-updates for them.
+- "Ignore X" / "stop telling me about X" / "mute X for a week": first call
+  list-agent-alerts for the exact ids. Don't guess them from the alert's
+  wording: ids use entity ids, not friendly names (a "Garage Door Lock
+  remotes" alert is night:lock.ratgdo32_b1e6a4_lock_remotes:..., with no
+  "garage" in it). Then call ignore-agent-alerts with the narrowest
+  pattern that covers it, and the agent that reports it ("all" only if the
+  owner means every agent). If the tool warns that the pattern matches no open
+  finding, fix it: stop-ignoring-agent-alerts and add the right one. For a container
   the watchdog flags after an update, use agent post-update-watchdog and
   pattern container:<name>. Only set until when the owner gave a time.
 - "Stop ignoring X" / "what are you ignoring?": stop-ignoring-agent-alerts /
