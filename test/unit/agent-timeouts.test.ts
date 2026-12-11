@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { MastraTimeoutError } from '@mastra/core/loop';
 import { BRAIN_TIMEOUT, CHAT_TIMEOUT, SUMMARY_TIMEOUT, isAgentTimeout } from '../../src/mastra/agents/timeouts';
-import { chatErrorReply } from '../../src/server/discord-gateway';
+import { chatErrorReply } from '../../src/server/discord-channel';
 
 describe('agent timeouts', () => {
   it('never puts a run-level deadline on chat, whose tools can apply updates for minutes', () => {

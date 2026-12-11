@@ -21,6 +21,7 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
+    "@chat-adapter/discord": "4.47.0",
     "@mastra/auth": "^1.2.2",
     "@mastra/core": "^1.89.0",
     "@mastra/inngest": "^1.11.7",

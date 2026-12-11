@@ -3,7 +3,7 @@ import { init, createStep } from '@mastra/inngest';
 import { inngest } from '../inngest';
 import { DOCKER_CHECK_PROMPT } from '../agents/docker-manager-agent';
 import { postMessage, chunkMessage } from '../../utils/discord-bot';
-import { GATEWAY_RESOURCE_ID, gatewayThreadId } from '../../server/discord-gateway';
+import { GATEWAY_RESOURCE_ID, gatewayThreadId } from '../../server/discord-commands';
 
 const { createWorkflow } = init(inngest);
 

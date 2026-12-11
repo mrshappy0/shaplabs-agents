@@ -9,6 +9,7 @@ import {
   stopIgnoringAgentAlerts,
 } from '../tools/agent-chat-tools';
 import { storage } from '../storage';
+import { createDiscordChannels } from '../../server/discord-channel';
 
 /**
  * Prompt used to trigger a fresh check when driving the manager agent directly.
@@ -37,6 +38,9 @@ export const dockerManagerAgent = new Agent({
   // the current turn; when it is exceeded, the oldest 25% of the budget is
   // dropped from context (it stays in storage).
   memory: new Memory({ storage, options: { messageHistory: { maxTokens: 32_000 } } }),
+  // Discord chat, slash commands and buttons arrive through Mastra Channels
+  // (Gateway connection owned by Mastra). See src/server/discord-channel.ts.
+  channels: createDiscordChannels(),
   instructions: `
 You are a Docker container update manager for a homelab Unraid server.
 You answer questions about container updates in a dedicated Discord channel

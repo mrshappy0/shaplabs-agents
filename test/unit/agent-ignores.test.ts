@@ -16,7 +16,7 @@ import {
   removeIgnore,
 } from '../../src/autonomy/ignores';
 import { agentStatePath, readStore, updateStore } from '../../src/autonomy/state';
-import { fallbackReply } from '../../src/server/discord-gateway';
+import { fallbackReply } from '../../src/server/discord-channel';
 import { skipWatchReason } from '../../src/autonomy/watchdog';
 import {
   addAgentHomeNote,

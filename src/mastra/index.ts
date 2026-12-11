@@ -7,7 +7,6 @@ import { Observability, DefaultExporter, SensitiveDataFilter } from '@mastra/obs
 import { serve } from '@mastra/inngest';
 import { inngest } from './inngest';
 import { createDiscordRouteHandler } from '../server/discord-route';
-import { startDiscordGateway } from '../server/discord-gateway';
 import { internalOnly } from '../server/internal-only';
 import { createStudioAuth, studioLoginRedirect } from '../server/studio-auth';
 import { dockerUpdateCycleWorkflow } from './workflows/docker-update-cycle-workflow';
@@ -86,5 +85,3 @@ export const mastra = new Mastra({
     },
   }),
 });
-
-startDiscordGateway(mastra);
