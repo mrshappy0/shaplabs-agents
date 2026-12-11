@@ -20,6 +20,7 @@ import {
 import { DISCORD_USER_ID_KEY } from '../../src/mastra/tools/agent-chat-tools';
 import { getPending, savePending } from '../../src/utils/discord-pending';
 import { json, mockFetch } from '../helpers/fetch-mock';
+import { agentStatePath, readStore } from '../../src/autonomy/state';
 
 const CHANNEL = 'test-channel';
 const flush = () => new Promise((r) => setTimeout(r, 20));
@@ -274,6 +275,27 @@ describe('slash commands over the Gateway', () => {
     expect(generate).not.toHaveBeenCalled();
     expect(JSON.parse(calls[0].body!).content).toContain('Unknown command');
   });
+
+  it('/agents pause works for approvers only', async () => {
+    process.env.DISCORD_APPROVER_IDS = 'u-approver';
+    try {
+      const pause = (userId: string) =>
+        slash('/agents', { data: { options: [{ name: 'action', value: 'pause' }] } }, userId);
+
+      let calls = mockFetch([{ match: original, respond: () => new Response(null, { status: 200 }) }]);
+      await onSlashCommand(pause('u-stranger'), vi.fn(), ctxFor(fakeMastra().mastra));
+      expect(JSON.parse(calls[0].body!).content).toContain('not on the list');
+      expect(readStore().agents['post-update-watchdog']?.paused ?? false).toBe(false);
+
+      calls = mockFetch([{ match: original, respond: () => new Response(null, { status: 200 }) }]);
+      await onSlashCommand(pause('u-approver'), vi.fn(), ctxFor(fakeMastra().mastra));
+      expect(JSON.parse(calls[0].body!).content).toMatch(/Paused: Post-update watchdog/);
+      expect(readStore().agents['post-update-watchdog']?.paused).toBe(true);
+    } finally {
+      delete process.env.DISCORD_APPROVER_IDS;
+      rmSync(agentStatePath(), { force: true });
+    }
+  });
 });
 
 describe('approval buttons over the Gateway', () => {
@@ -330,6 +352,63 @@ describe('approval buttons over the Gateway', () => {
     expect(calls.every((c) => c.method === 'POST' && !c.url.endsWith('@original'))).toBe(true);
     expect(JSON.parse(calls[0].body!).content).toMatch(/Applying \*\*radarr\*\*/);
     expect(getPending('run1')?.containers.map((c) => c.containerName)).toEqual(['sonarr']);
+  });
+
+  const applyReport = (succeeded: string[], failed: string[] = []) => ({
+    status: 'success',
+    result: {
+      succeeded: succeeded.map((containerName) => ({ containerName, success: true, message: 'ok' })),
+      failed: failed.map((containerName) => ({ containerName, success: false, message: 'still on old image' })),
+      skipped: [],
+    },
+  });
+  /** Every answer to the click, follow-up or edit, in order. */
+  const replies = () => mockFetch([{ match: /\/webhooks\/test-app-id\/itok/, respond: () => json({ id: 'f1' }) }]);
+  const texts = (calls: { body?: string }[]) => calls.map((c) => JSON.parse(c.body!).content as string);
+
+  it('says so when the button belongs to an approval that is gone', async () => {
+    const calls = replies();
+    const { mastra, start } = fakeMastra();
+
+    await onAction(click('apply_one:gone:radarr'), vi.fn(), ctxFor(mastra));
+    await flush();
+
+    expect(start).not.toHaveBeenCalled();
+    expect(texts(calls).join(' ')).toContain('not waiting in this approval any more');
+  });
+
+  it('keeps the approval when the update failed, so the button can be retried', async () => {
+    const calls = replies();
+    savePending('run1', CHANNEL, [pendingItem('radarr')]);
+    const { mastra } = fakeMastra({ start: async () => applyReport([], ['radarr']) });
+
+    await onAction(click('apply_one:run1:radarr'), vi.fn(), ctxFor(mastra));
+    await flush();
+
+    expect(getPending('run1')?.containers.map((c) => c.containerName)).toEqual(['radarr']);
+    expect(texts(calls).join(' ')).toContain('still works');
+  });
+
+  it('ignores a second click while the first apply is still running', async () => {
+    const calls = replies();
+    savePending('run1', CHANNEL, [pendingItem('radarr')]);
+    let finish!: (v: unknown) => void;
+    const { mastra, start } = fakeMastra({ start: () => new Promise((r) => (finish = r)) });
+
+    // The handler waits for the apply, so the first click is still in flight
+    // when the second one arrives (as two real clicks would be).
+    const first = onAction(click('apply_one:run1:radarr'), vi.fn(), ctxFor(mastra));
+    await flush();
+    await onAction(click('apply_all:run1'), vi.fn(), ctxFor(mastra));
+    await flush();
+
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(texts(calls).at(-1)).toContain('already being applied');
+
+    finish(applyReport(['radarr']));
+    await first;
+    await flush();
+    expect(getPending('run1')).toBeNull();
   });
 });
 

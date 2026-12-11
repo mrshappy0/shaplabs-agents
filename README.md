@@ -26,7 +26,7 @@ pnpm dev
 
 Mastra Studio opens at [http://localhost:4111](http://localhost:4111). In production (Docker), Studio is at `/studio` and requires a JWT bearer token — see [docs/setup.md §Studio access](docs/setup.md#studio-access).
 
-For Discord to reach your local server you need Tailscale Funnel running — see [docs/setup.md](docs/setup.md#tailscale-funnel).
+Discord needs no Funnel or open port: the bot connects out to Discord's Gateway. Leave the Discord app's **Interactions Endpoint URL** empty — see [docs/setup.md](docs/setup.md).
 
 ## Register Discord slash commands
 
@@ -73,8 +73,8 @@ src/
     tools/
       docker-tools.ts             # Unraid API, Docker registry, GitHub release tools
   server/
-    discord-gateway.ts          # Discord WebSocket listener (chat interface)
-    discord-route.ts            # Hono route: verifies Discord signatures, handles interactions
+    discord-channel.ts          # Discord via Mastra Channels: chat, slash commands, buttons (Gateway)
+    discord-commands.ts         # What slash commands and approval buttons do
   utils/
     discord-tools.ts            # Discord embed formatters (update report, apply report)
     discord-bot.ts              # Discord REST API helpers (post, edit, buttons)
@@ -130,8 +130,7 @@ A `Dockerfile` and `docker-compose.yml` are included. Schedules run inside the m
 2. Add the stack in Unraid → Compose Manager (paste `docker-compose.yml`, without `override.yml`)
 3. Put your secrets in `/mnt/user/appdata/mastra-app/secrets.env` (root-only, `chmod 600`). Keep them off the flash drive. See [docs/setup.md](docs/setup.md#running-on-unraid-docker-compose).
 4. Start the stack
-5. Enable Tailscale Funnel on Unraid: `tailscale funnel --bg --https=8443 --set-path=/discord http://127.0.0.1:4111/discord` (only `/discord` is public)
-6. Set the Discord **Interactions Endpoint URL** to `https://<unraid-tailscale-hostname>:8443/discord`
+5. In the Discord Developer Portal, leave **General Information → Interactions Endpoint URL** empty. Slash commands and buttons arrive over the bot's Gateway connection, so nothing on Unraid is public (no Tailscale Funnel).
 
 See [docs/setup.md](docs/setup.md#running-on-unraid-docker-compose) for the full guide.
 

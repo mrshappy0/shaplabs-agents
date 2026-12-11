@@ -29,15 +29,14 @@ pnpm install
 
 ### Development
 
-Two processes must run simultaneously:
+One process runs everything:
 
 ```bash
-# Terminal 1 — Mastra (agent server + Discord Gateway WebSocket + scheduler)
+# Mastra: agent server + Discord Gateway (chat, slash commands, buttons) + scheduler
 pnpm dev
-
-# Terminal 2 — only if the dev app has an Interactions Endpoint URL (see docs/setup.md)
-tailscale funnel --set-path=/discord http://127.0.0.1:4111/discord
 ```
+
+Discord needs nothing public: the Gateway is an outbound connection. The Discord app must have **no Interactions Endpoint URL** (see docs/setup.md), or Discord sends slash commands and button clicks to that URL instead.
 
 Mastra Studio: [http://localhost:4111](http://localhost:4111)
 Schedules: Studio → Workflows → Schedules ([http://localhost:4111/workflows/schedules](http://localhost:4111/workflows/schedules))
@@ -66,7 +65,7 @@ pnpm test        # Vitest: test/unit + test/integration
 
 All changes go through a PR to `main`. CI (`.github/workflows/ci.yml`) runs Lint, Typecheck, Unit & integration tests, Mastra build and Docker image build; all five are required to merge. Merging to `main` deploys to prod via `deploy.yml`.
 
-Tests never make real network calls: `test/setup.ts` replaces `fetch` with a stub that throws, and tests opt in to HTTP with `mockFetch()` from `test/helpers/fetch-mock.ts`. Integration tests run real tools, the real Discord route (with real Ed25519 signatures) and real workflows end to end, with only HTTP mocked. LLM calls are not exercised in CI.
+Tests never make real network calls: `test/setup.ts` replaces `fetch` with a stub that throws, and tests opt in to HTTP with `mockFetch()` from `test/helpers/fetch-mock.ts`. Integration tests run real tools, the real Discord channel handlers (chat, slash commands, buttons) and real workflows end to end, with only HTTP mocked. LLM calls are not exercised in CI.
 
 ### Build
 
@@ -105,13 +104,12 @@ Top-level files define how your Mastra project is configured, built, and connect
 |---|---|
 | `src/mastra/index.ts` | Mastra instance, server config, auth, custom routes |
 | `src/server/discord-channel.ts` | Discord via Mastra Channels (on `docker-manager-agent`): chat, Gateway slash commands and buttons, adapter hardening |
-| `src/server/discord-commands.ts` | Slash command and approval button logic, shared by the Gateway and HTTP paths |
+| `src/server/discord-commands.ts` | Slash command and approval button logic (called from `discord-channel.ts`) |
 | `src/mastra/storage.ts` | Composite storage: LibSQL (SQLite) for memory, workflows and schedules, DuckDB for observability (traces, cost metrics) |
 | `src/mastra/agents/` | `docker-manager-agent` (orchestrator, has Memory; cost limits and model routing in `chat-cost-control.ts`), `docker-classifier-agent` (LLM-only, no tools), `watchdog-agent` (post-update watchdog brain, no tools), `monitor-agent` (shared brain of the monitor agents, no tools) |
 | `src/mastra/workflows/` | `docker-update-cycle-workflow` (check), `docker-apply-updates-workflow` (apply), `docker-cron-workflow` (daily Mastra schedule) |
 | `src/mastra/tools/` | Docker/Unraid/GitHub tool definitions |
 | `src/utils/` | Discord embed builders, Discord REST helpers, pending approval state |
-| `src/server/discord-route.ts` | Legacy HTTP interactions route: verifies Discord Ed25519 signatures; used while an Interactions Endpoint URL is set |
 | `src/autonomy/` | Event-driven agents ("cheap senses, expensive brain"): budgets, self-scheduling, presence message, post-update watchdog, the generic monitor runner and the monitor agents (`monitors/`). See `docs/design-event-driven-agents.md` |
 | `src/scripts/register-discord-commands.ts` | One-shot Discord slash command registration |
 | `docs/setup.md` | Full setup guide |

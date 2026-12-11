@@ -2,12 +2,8 @@
  * What our slash commands and approval buttons do, independent of how Discord
  * delivered them.
  *
- * Two transports call into this file:
- *   - discord-channel.ts: Mastra Channels, interactions over the Gateway
- *     (used when the app has no Interactions Endpoint URL in the Discord portal)
- *   - discord-route.ts:   the legacy HTTP interactions endpoint (/discord)
- *
- * Both answer through an InteractionReply built from the interaction token.
+ * Called by discord-channel.ts (Mastra Channels, interactions over the Gateway).
+ * Answers go through an InteractionReply built from the interaction token.
  */
 
 import type { Mastra } from '@mastra/core/mastra';

@@ -37,9 +37,11 @@ echo "ok: /health"
 
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 
+# The old HTTP interactions route is gone: Discord interactions arrive over the
+# Gateway. Nothing may answer a Discord-style POST at /discord any more.
 c=$(code -X POST "${BASE}/discord" -H 'Content-Type: application/json' -d '{"type":1}')
-[ "$c" = 401 ] || fail "/discord unsigned POST returned $c, expected 401 (route missing or signature check off?)"
-echo "ok: /discord rejects unsigned requests (401)"
+[ "$c" = 404 ] || fail "POST /discord returned $c, expected 404 (old HTTP interactions route is back?)"
+echo "ok: no /discord interactions route (404)"
 
 c=$(code "${BASE}/api/agents")
 [ "$c" = 401 ] || fail "/api/agents without token returned $c, expected 401 (JWT auth not enforced?)"
