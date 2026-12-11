@@ -56,9 +56,9 @@ function brain(output: Partial<MonitorBrainOutput>) {
 
 /** Arm the agent like the heartbeat does, then fire its current wake at `min`. */
 async function fire(min: number, think: MonitorThink) {
-  const wake = [...sent].reverse().find((e) => e.data.inputData.key === monitorKey(AGENT));
+  const wake = [...sent].reverse().find((e) => e.inputData.key === monitorKey(AGENT));
   if (!wake) throw new Error('no wake scheduled');
-  return runMonitorWake(wake.data.inputData, { think, monitors, now: () => at(min) });
+  return runMonitorWake(wake.inputData, { think, monitors, now: () => at(min) });
 }
 
 const posts = () => calls.filter((c) => c.url.includes('discord.com')).map((c) => JSON.parse(c.body!));
@@ -85,9 +85,9 @@ afterEach(() => {
 
 describe('monitor runner', () => {
   it('heartbeat arms every monitor that has no pending wake, and only those given', () => {
-    expect(sent.map((e) => e.data.inputData.key)).toEqual([monitorKey(AGENT)]);
-    expect(sent[0].name).toBe('workflow.monitor-agents-workflow');
-    expect(sent[0].ts).toBe(at(AGENTS[AGENT].senseMinDelayMin).getTime());
+    expect(sent.map((e) => e.inputData.key)).toEqual([monitorKey(AGENT)]);
+    expect(sent[0].workflowId).toBe('monitor-agents-workflow');
+    expect(sent[0].runAt).toBe(at(AGENTS[AGENT].senseMinDelayMin).getTime());
   });
 
   it('is quiet when there is nothing, and schedules the next routine check', async () => {
@@ -95,7 +95,7 @@ describe('monitor runner', () => {
     expect(await fire(5, think)).toBe('quiet');
     expect(think).not.toHaveBeenCalled();
     expect(posts()).toHaveLength(0);
-    expect(sent[sent.length - 1].ts).toBe(at(5 + AGENTS[AGENT].cadenceMin!).getTime());
+    expect(sent[sent.length - 1].runAt).toBe(at(5 + AGENTS[AGENT].cadenceMin!).getTime());
     expect(readStore().monitors[AGENT]).toMatchObject({ lastOutcome: 'all clear', memory: { runs: 1 } });
   });
 
@@ -167,7 +167,7 @@ describe('monitor runner', () => {
   it("uses the brain's next-check request, clamped", async () => {
     findings = [disk3];
     await fire(5, brain({ nextCheckMinutes: 2 }));
-    expect(sent[sent.length - 1].ts).toBe(at(5 + AGENTS[AGENT].llmMinDelayMin).getTime());
+    expect(sent[sent.length - 1].runAt).toBe(at(5 + AGENTS[AGENT].llmMinDelayMin).getTime());
   });
 
   it('posts a rules-only alert when the budget is spent', async () => {
@@ -194,14 +194,14 @@ describe('monitor runner', () => {
     missing = 'UNRAID_API_URL';
     expect(await fire(5, brain({}))).toBe('not-configured');
     expect(readStore().monitors[AGENT]?.notConfigured).toBe('UNRAID_API_URL');
-    expect(sent[sent.length - 1].ts).toBe(at(5 + AGENTS[AGENT].maxDelayMin).getTime());
+    expect(sent[sent.length - 1].runAt).toBe(at(5 + AGENTS[AGENT].maxDelayMin).getTime());
   });
 
   it('heartbeat wakes a "not set up" monitor as soon as its config appears', async () => {
     missing = 'UNRAID_API_URL';
     await fire(5, brain({}));
     const waiting = sent[sent.length - 1];
-    expect(waiting.ts).toBe(at(5 + AGENTS[AGENT].maxDelayMin).getTime());
+    expect(waiting.runAt).toBe(at(5 + AGENTS[AGENT].maxDelayMin).getTime());
 
     // Still missing: the heartbeat leaves the long wake alone.
     await runMonitorWake({ key: MONITOR_HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), monitors, now: () => at(30) });
@@ -210,7 +210,7 @@ describe('monitor runner', () => {
     // Config added (env set, container recreated): look within minutes, not hours.
     missing = null;
     await runMonitorWake({ key: MONITOR_HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), monitors, now: () => at(60) });
-    expect(sent[sent.length - 1].ts).toBe(at(60 + AGENTS[AGENT].senseMinDelayMin).getTime());
+    expect(sent[sent.length - 1].runAt).toBe(at(60 + AGENTS[AGENT].senseMinDelayMin).getTime());
     expect(await fire(65, brain({}))).toBe('quiet');
     expect(readStore().monitors[AGENT]?.notConfigured).toBeUndefined();
   });
@@ -232,7 +232,7 @@ describe('monitor runner', () => {
   });
 
   it('ignores a stale wake', async () => {
-    const old = sent[0].data.inputData;
+    const old = sent[0].inputData;
     await fire(5, brain({}));
     expect(await runMonitorWake(old, { think: brain({}), monitors, now: () => at(6) })).toBe('stale');
   });

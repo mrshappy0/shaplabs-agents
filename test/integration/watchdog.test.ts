@@ -1,6 +1,6 @@
 /**
  * Post-update watchdog end to end: real state store, real scheduler (with the
- * Inngest send captured), real rules, Unraid and Discord over mocked HTTP, and
+ * wake scheduling captured), real rules, Unraid and Discord over mocked HTTP, and
  * a fake brain in place of the LLM.
  */
 import { rmSync } from 'node:fs';
@@ -55,7 +55,7 @@ function brain(output: Partial<BrainOutput>) {
 /** Fire the latest scheduled wake at `minutes` after the update. */
 async function fireLatest(minutes: number, think: Think) {
   const event = sent[sent.length - 1];
-  return runWatchdogWake(event.data.inputData, { think, now: () => at(minutes) });
+  return runWatchdogWake(event.inputData, { think, now: () => at(minutes) });
 }
 
 beforeEach(async () => {
@@ -79,7 +79,7 @@ describe('post-update watchdog', () => {
   it('watches a healthy container for an hour with rules only, then closes quietly', async () => {
     const think = brain({});
     expect(sent).toHaveLength(1);
-    expect(sent[0].ts).toBe(at(5).getTime());
+    expect(sent[0].runAt).toBe(at(5).getTime());
 
     const outcomes = [];
     for (const [m, s] of [[5, 'Up 5 minutes'], [15, 'Up 15 minutes'], [30, 'Up 30 minutes'], [60, 'Up About an hour']] as const) {
@@ -119,7 +119,7 @@ describe('post-update watchdog', () => {
     expect(await fireLatest(15, think)).toBe('brain-watching');
 
     const wake = sent[sent.length - 1];
-    expect(wake.ts).toBe(at(15 + 15).getTime()); // asked for 1 min, got the 15-min floor
+    expect(wake.runAt).toBe(at(15 + 15).getTime()); // asked for 1 min, got the 15-min floor
     expect(readStore().wakes[watchKey('radarr')].reason).toBe('migration running');
     expect(discordPosts()).toHaveLength(0);
   });
@@ -152,7 +152,7 @@ describe('post-update watchdog', () => {
   });
 
   it('ignores a stale wake that was replaced by a newer one', async () => {
-    const stale = sent[0].data.inputData;
+    const stale = sent[0].inputData;
     await startWatches([{ container: 'radarr', newImageId: 'sha256:new' }], at(1));
     expect(await runWatchdogWake(stale, { think: brain({}), now: () => at(5) })).toBe('stale');
   });

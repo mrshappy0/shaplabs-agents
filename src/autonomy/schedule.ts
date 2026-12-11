@@ -3,31 +3,84 @@
  *
  *   - The delay is clamped to the agent's limits (src/autonomy/config.ts).
  *   - Each key (e.g. "post-update-watchdog:radarr") has at most one pending
- *     wake. Scheduling again replaces it: the old event still fires, but its
- *     wakeId no longer matches and claimWake() turns it away, so an agent
- *     can't pile up wakes.
+ *     wake. Scheduling again replaces it: the old wake is deleted, and if it
+ *     fires anyway its wakeId no longer matches and claimWake() turns it away,
+ *     so an agent can't pile up wakes.
  *   - A paused agent can't schedule anything.
  *
- * Wakes are Inngest events for the agent's workflow (`workflow.<id>`) with a
- * future `ts`, so they survive restarts and deploys, and the workflow's
- * flow control (throttle, concurrency) applies on top.
+ * Wakes are one-off Mastra schedules (`mastra.schedules.create({ runAt })`)
+ * for the agent's workflow, stored in our LibSQL database, so they survive
+ * restarts and deploys: a wake that came due while the container was down
+ * fires on the scheduler's first tick after boot. The workflow's flow gate
+ * (src/autonomy/flow-gate.ts) applies on top.
  */
 import { randomUUID } from 'node:crypto';
-import { inngest } from '../mastra/inngest';
+import type { CreateWorkflowScheduleInput } from '@mastra/core/schedules';
 import { AGENTS, type AgentId } from './config';
 import { agentLog, checkLlmBudget } from './budget';
 import { agentState, readStore, updateStore } from './state';
 
 export interface WakeEvent {
-  name: string;
-  data: { inputData: { key: string; wakeId: string } };
-  ts: number;
+  /** Mastra workflow that handles the wake. */
+  workflowId: string;
+  /** Input for that workflow run. */
+  inputData: { key: string; wakeId: string };
+  /** When to run, ms since the epoch. */
+  runAt: number;
 }
 
 type WakeSender = (event: WakeEvent) => Promise<void>;
 
-const sendViaInngest: WakeSender = async (event) => {
-  await inngest.send(event);
+/** The part of `mastra.schedules` wakes need. */
+export interface WakeSchedules {
+  create(input: CreateWorkflowScheduleInput): Promise<{ id: string }>;
+  delete(id: string): Promise<void>;
+}
+
+/**
+ * Schedule id for a key's wake: one row per key. Mastra slugifies the ids it
+ * is given on create() but not on delete(), so build the canonical form
+ * (`schedule_` + lowercase alphanumerics and single dashes) ourselves.
+ */
+export function wakeScheduleId(key: string): string {
+  const slug = key
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `schedule_wake-${slug}`;
+}
+
+/** Mastra rejects a `runAt` that isn't in the future. */
+const MIN_LEAD_MS = 1_000;
+
+let schedules: WakeSchedules | null = null;
+
+/** Called once at boot (src/mastra/index.ts) with `mastra.schedules`. */
+export function bindWakeSchedules(s: WakeSchedules | null): void {
+  schedules = s;
+}
+
+export function createScheduleSender(s: WakeSchedules, clock: () => number = Date.now): WakeSender {
+  return async (event) => {
+    const id = wakeScheduleId(event.inputData.key);
+    // Replace the key's previous wake (fired, pending or missing: all fine).
+    await s.delete(id);
+    const created = await s.create({
+      id,
+      workflowId: event.workflowId,
+      runAt: Math.max(event.runAt, clock() + MIN_LEAD_MS),
+      timezone: 'UTC',
+      inputData: event.inputData,
+      metadata: { kind: 'agent-wake' },
+    });
+    // Should never happen; if Mastra changes its id rules, the next replace would leak rows.
+    if (created.id !== id) agentLog('wake.schedule-id-mismatch', { expected: id, got: created.id });
+  };
+}
+
+const sendViaMastraSchedules: WakeSender = async (event) => {
+  if (!schedules) throw new Error('wake scheduler not ready');
+  await createScheduleSender(schedules)(event);
 };
 
 let sender: WakeSender | null = null;
@@ -41,7 +94,7 @@ function currentSender(): WakeSender {
   if (sender) return sender;
   // AGENT_WAKES=off turns sending into a no-op (the test suite sets it).
   if (process.env.AGENT_WAKES === 'off') return async () => {};
-  return sendViaInngest;
+  return sendViaMastraSchedules;
 }
 
 export interface ScheduleRequest {
@@ -90,9 +143,9 @@ async function schedule(
 
   try {
     await currentSender()({
-      name: `workflow.${limits.workflowId}`,
-      data: { inputData: { key, wakeId } },
-      ts: at.getTime(),
+      workflowId: limits.workflowId,
+      inputData: { key, wakeId },
+      runAt: at.getTime(),
     });
   } catch (err) {
     // The pending entry stays, so the heartbeat sees it overdue and re-arms it.
@@ -127,7 +180,7 @@ export function claimWake(key: string, wakeId: string): boolean {
   });
 }
 
-/** Forget a key's pending wake (its event will be ignored when it fires). */
+/** Forget a key's pending wake (its schedule will be turned away by claimWake if it fires). */
 export function cancelWake(key: string): void {
   updateStore((store) => {
     delete store.wakes[key];

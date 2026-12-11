@@ -1,12 +1,10 @@
 import { z } from 'zod';
-import { init, createStep } from '@mastra/inngest';
-import { inngest } from '../inngest';
+import { createWorkflow, createStep } from '@mastra/core/workflows';
+import { createFlowGate } from '../../autonomy/flow-gate';
 import { HEARTBEAT_KEY, brainOutputSchema, runWatchdogWake, type Think } from '../../autonomy/watchdog';
 import { WATCHDOG_MODEL } from '../agents/watchdog-agent';
 import { BRAIN_TIMEOUT } from '../agents/timeouts';
 import type { Mastra } from '@mastra/core/mastra';
-
-const { createWorkflow } = init(inngest);
 
 /** The real brain: the watchdog agent with structured output and hard limits on each call. */
 export function mastraThink(mastra: Mastra): Think {
@@ -26,36 +24,44 @@ export function mastraThink(mastra: Mastra): Think {
   };
 }
 
+/**
+ * Flow control, the scheduler's backstop under the code budgets: one wake at
+ * a time, at most 30 starts an hour (extra ones wait, they aren't dropped).
+ * Covers heartbeats too.
+ */
+export const WATCHDOG_FLOW = { limit: 30, periodMs: 60 * 60_000 };
+const gate = createFlowGate(WATCHDOG_FLOW);
+
+/** Every 30 min (UTC): re-arm lost wakes and close expired watches. No LLM. */
+export const WATCHDOG_HEARTBEAT_SCHEDULE = {
+  cron: '*/30 * * * *',
+  timezone: 'UTC',
+  inputData: { key: HEARTBEAT_KEY, wakeId: '' },
+};
+
 const wakeStep = createStep({
   id: 'watchdog-wake',
   inputSchema: z.object({ key: z.string(), wakeId: z.string() }),
   outputSchema: z.object({ outcome: z.string() }),
   execute: async ({ inputData, mastra }) => {
     if (!mastra) throw new Error('Mastra instance not available in watchdog step');
-    const outcome = await runWatchdogWake(inputData, { think: mastraThink(mastra) });
+    const outcome = await gate.run(() => runWatchdogWake(inputData, { think: mastraThink(mastra) }));
     return { outcome };
   },
 });
 
 /**
- * One wake of the post-update watchdog. Started by:
- *   - a scheduled wake: Inngest event `workflow.post-update-watchdog-workflow`
- *     with a future `ts` (src/autonomy/schedule.ts);
- *   - the cron heartbeat every 30 min, which re-arms lost wakes and closes
- *     expired watches (no LLM).
- *
- * Flow control is the scheduler's backstop under the code budgets: one wake
- * at a time, and at most 30 an hour (extra ones wait, they aren't dropped).
- * It applies to the event function, not the cron one.
+ * One wake of the post-update watchdog. Started by Mastra's scheduler:
+ *   - a scheduled wake: a one-off schedule (`runAt`) per watched container,
+ *     created by src/autonomy/schedule.ts;
+ *   - the heartbeat schedule every 30 min, which re-arms lost wakes and
+ *     closes expired watches (no LLM).
  */
 export const postUpdateWatchdogWorkflow = createWorkflow({
   id: 'post-update-watchdog-workflow',
   inputSchema: z.object({ key: z.string(), wakeId: z.string() }),
   outputSchema: z.object({ outcome: z.string() }),
-  concurrency: { limit: 1 },
-  throttle: { limit: 30, period: '1h' },
-  cron: '*/30 * * * *',
-  inputData: { key: HEARTBEAT_KEY, wakeId: '' },
+  schedule: WATCHDOG_HEARTBEAT_SCHEDULE,
 })
   .then(wakeStep)
   .commit();
