@@ -12,9 +12,11 @@
  *   - An @mention of the bot in our channel: the adapter opens a Discord thread
  *     for it before any handler runs, so the reply goes into that thread (same
  *     shared memory). Other @mentions are ignored.
- *   - Slash commands and approval buttons: delivered over the Gateway only when
- *     the Discord app has NO Interactions Endpoint URL. Otherwise Discord sends
- *     them to the HTTP route (discord-route.ts). Both run discord-commands.ts.
+ *   - Slash commands and approval buttons: delivered over the Gateway, which
+ *     needs the Discord app to have NO Interactions Endpoint URL (otherwise
+ *     Discord POSTs them to that URL and nothing here sees them). The logic
+ *     lives in discord-commands.ts. Nothing about Discord is public: the
+ *     Gateway is an outbound connection, so no Funnel or open port is needed.
  *
  * We do not call Mastra's default message handler: it would give the channel a
  * new random memory thread and post nothing when the agent runs out of steps.
@@ -231,7 +233,7 @@ export const GATEWAY_MAX_BACKOFF_MS = 15 * 60_000;
  *    "forwarded Gateway events" from anyone who sends the BOT TOKEN in a header:
  *    that would let a leaked token forge a message from an approver and apply
  *    updates. We use neither (the Gateway runs in-process; interactions come
- *    over the Gateway or /discord), so it always answers 404.
+ *    over the Gateway), so it always answers 404.
  *
  * 2. Gateway backoff: Mastra restarts a Gateway session as soon as it ends. With
  *    a bad or revoked token every session ends at once, so it would retry

@@ -4,7 +4,6 @@ import { MastraJwtAuth } from '@mastra/auth';
 import { PinoLogger } from '@mastra/loggers';
 import { startObservabilityPruning, storage } from './storage';
 import { Observability, MastraStorageExporter, SensitiveDataFilter } from '@mastra/observability';
-import { createDiscordRouteHandler } from '../server/discord-route';
 import { bindWakeSchedules } from '../autonomy/schedule';
 import { createStudioAuth, studioLoginRedirect } from '../server/studio-auth';
 import { dockerUpdateCycleWorkflow } from './workflows/docker-update-cycle-workflow';
@@ -32,7 +31,6 @@ export const mastra = new Mastra({
     auth: new MastraJwtAuth({
       secret: process.env.MASTRA_JWT_SECRET!,
       public: [
-        '/discord',       // Ed25519 signature-verified by Discord
         '/studio/*',      // Studio SPA + static assets
         '/studio',        // Studio root
         '/login',         // Redirects to /studio/login (Studio's Sign in button links here)
@@ -47,11 +45,6 @@ export const mastra = new Mastra({
         path: '/login',
         method: 'GET' as const,
         createHandler: async () => (c: { req: { url: string } }) => studioLoginRedirect(c.req.url),
-      },
-      {
-        path: '/discord',
-        method: 'POST' as const,
-        createHandler: async ({ mastra }: { mastra: Mastra }) => createDiscordRouteHandler(mastra),
       },
     ],
   },

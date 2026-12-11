@@ -9,7 +9,7 @@
  *   DISCORD_BOT_TOKEN   — Bot → Token in Discord Developer Portal
  *   DISCORD_APP_ID      — Application ID (top of the General Information page)
  *   DISCORD_CHANNEL_ID  — Channel where the bot posts results
- *   DISCORD_PUBLIC_KEY  — Public Key from General Information (for sig verification)
+ *   DISCORD_PUBLIC_KEY  — Public Key from General Information (the Discord adapter requires it)
  */
 
 import type { z } from 'zod';
