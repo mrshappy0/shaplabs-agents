@@ -12,7 +12,7 @@ See [Mastra Skills section](#mastra-skills) for loading instructions.
 
 This is a **Mastra** homelab automation project written in TypeScript. It manages Docker container updates on an Unraid server and communicates through a dedicated Discord channel.
 
-**Stack:** Mastra (incl. built-in schedules) · LibSQL/SQLite (storage) · Discord Bot API + Gateway · Tailscale Funnel · OpenAI (gpt-5.2 / gpt-5-mini)
+**Stack:** Mastra (incl. built-in schedules, and Channels for Discord) · LibSQL/SQLite (storage) · Discord Bot API + Gateway (`@chat-adapter/discord`) · Tailscale Funnel (legacy interactions endpoint) · OpenAI (gpt-5.2 / gpt-5-mini)
 
 See [docs/architecture.md](docs/architecture.md) for how the pieces connect.
 See [docs/setup.md](docs/setup.md) for environment variables and service configuration.
@@ -35,7 +35,7 @@ Two processes must run simultaneously:
 # Terminal 1 — Mastra (agent server + Discord Gateway WebSocket + scheduler)
 pnpm dev
 
-# Terminal 2 — Tailscale Funnel (exposes /discord to Discord's servers)
+# Terminal 2 — only if the dev app has an Interactions Endpoint URL (see docs/setup.md)
 tailscale funnel --set-path=/discord http://127.0.0.1:4111/discord
 ```
 
@@ -103,14 +103,15 @@ Top-level files define how your Mastra project is configured, built, and connect
 
 | Path | Description |
 |---|---|
-| `src/mastra/index.ts` | Mastra instance, server config, auth, custom routes, Discord gateway startup |
-| `src/server/discord-gateway.ts` | Discord WebSocket Gateway — listens for messages, routes to agent |
+| `src/mastra/index.ts` | Mastra instance, server config, auth, custom routes |
+| `src/server/discord-channel.ts` | Discord via Mastra Channels (on `docker-manager-agent`): chat, Gateway slash commands and buttons, adapter hardening |
+| `src/server/discord-commands.ts` | Slash command and approval button logic, shared by the Gateway and HTTP paths |
 | `src/mastra/storage.ts` | LibSQL (SQLite) storage adapter |
 | `src/mastra/agents/` | `docker-manager-agent` (orchestrator, has Memory), `docker-classifier-agent` (LLM-only, no tools), `watchdog-agent` (post-update watchdog brain, no tools), `monitor-agent` (shared brain of the monitor agents, no tools) |
 | `src/mastra/workflows/` | `docker-update-cycle-workflow` (check), `docker-apply-updates-workflow` (apply), `docker-cron-workflow` (daily Mastra schedule) |
 | `src/mastra/tools/` | Docker/Unraid/GitHub tool definitions |
 | `src/utils/` | Discord embed builders, Discord REST helpers, pending approval state |
-| `src/server/discord-route.ts` | Hono route: verifies Discord Ed25519 signatures, handles slash commands and button clicks |
+| `src/server/discord-route.ts` | Legacy HTTP interactions route: verifies Discord Ed25519 signatures; used while an Interactions Endpoint URL is set |
 | `src/autonomy/` | Event-driven agents ("cheap senses, expensive brain"): budgets, self-scheduling, presence message, post-update watchdog, the generic monitor runner and the monitor agents (`monitors/`). See `docs/design-event-driven-agents.md` |
 | `src/scripts/register-discord-commands.ts` | One-shot Discord slash command registration |
 | `docs/setup.md` | Full setup guide |

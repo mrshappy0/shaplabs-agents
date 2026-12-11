@@ -7,19 +7,21 @@ How the pieces fit together.
 ```
 Discord Channel
     │
-    ├─ User types a message ──▶ Discord Gateway (WebSocket) ──▶ dockerManagerAgent
-    │                           src/server/discord-gateway.ts    (gpt-5.2, with Memory)
+    ├─ User types a message ──▶ Discord Gateway (WebSocket, ──▶ dockerManagerAgent
+    │                           Mastra Channels)                  (gpt-5.2, with Memory)
+    │                           src/server/discord-channel.ts
     │                                                            Shared thread: discord-{channelId}-chat
     │                                                                 │ can run
     │                                                        ┌────────┴────────┐
     │                                                        ▼                 ▼
     │                                          dockerUpdateCycleWorkflow  dockerApplyUpdatesWorkflow
     │
-    ├─ User clicks /docker-check ──┐
-    │                              │   Discord POSTs to Tailscale Funnel (/discord)
-    ├─ User clicks approval button─┤        │
-    │                              ▼        ▼
-    │                         discord-route.ts  (verifies Ed25519 sig)
+    ├─ User clicks /docker-check ──┐   No Interactions Endpoint URL: over the Gateway
+    │                              │     → discord-channel.ts (onSlashCommand / onAction)
+    ├─ User clicks approval button─┤   Interactions Endpoint URL set: Discord POSTs to
+    │                              │     Tailscale Funnel (/discord) → discord-route.ts (Ed25519)
+    │                              ▼
+    │                         discord-commands.ts  (same logic for both)
     │                              │
     │             /docker-check    │    approval button
     │                    ▼         │         ▼
@@ -57,9 +59,9 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
 
 ### Flow 1: User types a message in Discord
 
-1. Discord Gateway (WebSocket, `discord-gateway.ts`) receives a `MESSAGE_CREATE` event
-2. Filters: must be in `DISCORD_CHANNEL_ID`, must not be a bot, must have content
-3. Calls `dockerManagerAgent.generate(message, { memory: { resource, thread } })`
+1. Mastra Channels holds the Discord Gateway connection (`@chat-adapter/discord`, discord.js) for `dockerManagerAgent` and calls our `onMessage` handler in `discord-channel.ts`
+2. Filters: must be top level in `DISCORD_CHANNEL_ID`, not a bot, not a DM, must have content. DMs and other channels are never answered. Messages sent while the agent is still answering are queued and handed over with the next turn (Chat SDK would drop them by default). An `@mention` of the bot in the channel makes the adapter open a Discord thread; the answer goes there, on the same shared memory thread.
+3. Calls `dockerManagerAgent.generate(message, { memory: { resource, thread }, maxSteps: 12 })` with the author's Discord id in the request context (chat tools that change things check it against `DISCORD_APPROVER_IDS`). We don't use Mastra's default channel handler: it would give the channel a new random memory thread and stays silent when the agent runs out of steps.
 4. Memory loads the last 20 messages from the shared thread (the conversation, not cron or slash-command results)
 5. The agent has two tools (`src/mastra/tools/docker-chat-tools.ts`):
    - `check-docker-updates`: runs the check workflow **report-only** (`autoApply: false`, `notify: 'never'`). Nothing is applied or posted; the agent summarises.
@@ -68,10 +70,10 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
 
 ### Flow 2: `/docker-check` slash command
 
-1. Discord POSTs to `https://<funnel>/discord`
-2. `discord-route.ts` verifies the Ed25519 signature (required by Discord)
-3. Responds immediately with a deferred message (Discord requires a response within 3 seconds)
-4. Fires `handleDockerCheck` in `setImmediate` (fire-and-forget)
+1. The command reaches us one of two ways (Discord uses one, never both):
+   - **Gateway** (Discord app has no Interactions Endpoint URL): the adapter acknowledges it privately and Mastra calls `onSlashCommand` in `discord-channel.ts`. Unknown commands are refused, never sent to the LLM.
+   - **HTTP** (URL set): Discord POSTs to `https://<funnel>/discord`; `discord-route.ts` verifies the Ed25519 signature and acknowledges within 3 seconds.
+2. Both run `runDockerCheck` in `discord-commands.ts`
 5. Runs `dockerUpdateCycleWorkflow` **directly** (no LLM manager in the path — "run a check now" is deterministic), which:
    - **Step 1**: Lists all containers from Unraid GraphQL API
    - **Step 2**: Checks each against its Docker registry for a digest change
@@ -85,8 +87,8 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
 
 ### Flow 3: User clicks an approval button
 
-1. Discord POSTs the button interaction to `/discord`
-2. `discord-route.ts` decodes the `custom_id`: `apply_one:{runId}:{containerName}` or `apply_all:{runId}`
+1. The click arrives over the Gateway (`onAction` in `discord-channel.ts`, acknowledged as a deferred update, answers are private follow-ups) or at `/discord` (`discord-route.ts`). Other button ids go to Mastra's default action handler.
+2. `discord-commands.ts` checks `DISCORD_APPROVER_IDS` and decodes the `custom_id`: `apply_one:{runId}:{containerName}` or `apply_all:{runId}`
 3. Looks up the pending state from `discord-pending.json` using `runId`
 4. Fires `dockerApplyUpdatesWorkflow` for the selected container(s)
 5. Apply workflow: preflight re-check → Unraid mutation → verification
@@ -223,15 +225,18 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>`. `/discord` is a custom route outside `/api` (Mastra reserves `/api/*` for its built-in routes) and skips JWT: Discord requests are signature-verified. Studio is served at `/studio` (the page is static; its API calls still need the token). |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
+| Mastra channel webhook | Mastra registers `POST /api/agents/dockerManagerAgent/channels/discord/webhook` without auth; it would accept forged "forwarded Gateway events" from anyone holding the bot token. We don't use it, so `hardenDiscordAdapter` makes it answer 404 (user middleware can't block it) |
+| Gateway login loop | A bad or revoked bot token ends every Gateway session at once; `hardenDiscordAdapter` backs off 5 s → 15 min instead of Mastra's immediate retry |
 | Discord pending state | `discord-pending.json` stored locally; entries expire after 24h; `runId` is a timestamp-based opaque ID |
 
 ## Key files
 
 | File | Role |
 |---|---|
-| `src/mastra/index.ts` | Wires everything: Mastra instance, routes, gateway startup |
-| `src/server/discord-gateway.ts` | Discord WebSocket Gateway — chat interface |
-| `src/server/discord-route.ts` | Hono route handler for Discord slash commands and button interactions |
+| `src/mastra/index.ts` | Wires everything: Mastra instance, server config, routes |
+| `src/server/discord-channel.ts` | Discord through Mastra Channels: chat, Gateway slash commands and buttons, adapter hardening |
+| `src/server/discord-commands.ts` | What slash commands and approval buttons do, shared by both transports |
+| `src/server/discord-route.ts` | Legacy HTTP interactions route (`/discord`), used while an Interactions Endpoint URL is set |
 | `src/mastra/agents/docker-manager-agent.ts` | Primary agent: orchestrates workflows, talks to user, holds memory |
 | `src/mastra/agents/docker-classifier-agent.ts` | Changelog summariser: no tools; summaries and concerns only |
 | `src/utils/update-rules.ts` | Rule-based safe / reviewFirst / skip classification and version normalisation |
