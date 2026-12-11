@@ -207,11 +207,13 @@ not run on the weaker model.** How that's ensured, in layers:
    request phrasing ("can you…"), asks for a diagnosis (why, error, logs, failed, safe…), isn't
    clearly a question, or is long never reaches the classifier. This matters because the classifier
    only sees the latest message: on its own, "yes" or "sonarr" can't be judged.
-2. **Confident or nothing.** The classifier must put at least 85% on "read-only"; below that, with no
+2. **Confident or nothing.** The classifier must put at least 65% on "read-only"; below that, with no
    probabilities, on refusal, on any error or if it takes over 10 s, the agent keeps gpt-5.2 (Mastra's
    processor abstains; the 10 s cap is ours, because the routing call runs outside the chat's
    `modelSettings.timeout`). The chat timeouts in `timeouts.ts` apply whichever model runs.
-   Its instructions say "when in doubt, choose act-or-diagnose".
+   Its instructions say "when in doubt, choose act-or-diagnose". (The bar started at 85%, but those
+   instructions keep plain lookups at 72–84%, so nothing was routed; 65% still needs a clear lean, and
+   step 3 makes a wrong route harmless.)
 3. **No write tools on the cheap route.** A message routed to gpt-5-mini gets only
    `check-docker-updates` (report-only) and `list-agent-alerts` for every step. Even a wrong route
    can't apply updates, ignore alerts or edit notes; at worst gpt-5-mini answers a question less

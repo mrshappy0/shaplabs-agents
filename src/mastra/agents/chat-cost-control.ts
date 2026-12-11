@@ -42,8 +42,16 @@ export const CHAT_CHEAP_MODEL = 'openai/gpt-5-mini';
  * model for it, at $0.10 per million input tokens.
  */
 export const ROUTER_DECISION_MODEL = 'gpt-6-luna';
-/** Confidence the classifier must have that a message is read-only. */
-export const ROUTER_MIN_PROBABILITY = 0.85;
+/**
+ * Confidence the classifier must have that a message is read-only.
+ *
+ * 0.85 routed nothing in prod: the instructions below tell the classifier to
+ * doubt, so plain lookups ("what's pending?") came back at 0.72-0.84 and all
+ * stayed on gpt-5.2. 0.65 still needs a clear lean towards read-only, after
+ * keepStrongModel() has already kept actions and diagnoses away, and a wrong
+ * route only costs answer quality: the cheap model gets read-only tools.
+ */
+export const ROUTER_MIN_PROBABILITY = 0.65;
 
 /**
  * The only tools a turn on the cheap model may call: both only read. The
