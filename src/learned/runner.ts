@@ -92,7 +92,7 @@ export async function runNightlyFor(def: LearnedScheduleDef, deps: LearnedDeps =
   let score: DayScore | null = null;
   try {
     score = await def.ledger.score(yesterday);
-    notes.push(score ? `scored ${yesterday}: ${score.hits}/${score.draws} draws covered, ${score.wasted_windows} wasted` : `nothing to score for ${yesterday}`);
+    notes.push(score ? `scored ${yesterday}: ${score.hits}/${score.draws} cold-start draws covered, ${score.wasted_windows} wasted` : `nothing to score for ${yesterday}`);
   } catch (err) {
     problems.push(`scoring ${yesterday} failed: ${errText(err)}`);
   }
@@ -222,7 +222,7 @@ export function renderWeeklyReport(def: LearnedScheduleDef, mode: LearnedMode, f
   }
   const trend = t.hitRate !== null && p.hitRate !== null ? ` (last week ${pct(p.hitRate)})` : '';
   lines.push(
-    `🎯 Hit rate ${pct(t.hitRate)}${trend}: ${t.hits} of ${t.draws} hot-water draws started inside a window`,
+    `🎯 Hit rate ${pct(t.hitRate)}${trend}: ${t.hits} of ${t.draws} cold-start draws were covered by a window`,
     `❌ Misses ${t.misses} · 💤 wasted windows ${t.wasted} of ${t.windows} · ${t.days} day(s) scored`,
     ...(def.reportExtras?.(week) ?? []),
   );

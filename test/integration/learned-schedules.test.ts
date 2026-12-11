@@ -19,7 +19,7 @@ const LEARNER = 'http://learner.test:8080';
 // 03:00 in Denver on 2026-12-27.
 const NOW = new Date('2026-12-27T10:00:00Z');
 
-const score = (date: string, over: Record<string, number> = {}) => ({
+const score = (date: string, over: Record<string, unknown> = {}) => ({
   date,
   mode: 'shadow',
   model: { id: 'tsb' },
@@ -32,6 +32,8 @@ const score = (date: string, over: Record<string, number> = {}) => ({
   recirc_minutes: 40,
   burner_minutes: 90,
   gas_ccf: 0.5,
+  all_draws: 14,
+  presence_guard: { windows_skipped: 1, wasted_avoided: 1, hits_lost: 0 },
   ...over,
 });
 
@@ -56,7 +58,9 @@ function routes(overrides: { windows?: () => Response; score?: () => Response } 
           json({
             use_case: 'recirc',
             date: '2026-12-27',
-            model: { id: 'tsb', version: 'v1' },
+            model: { id: 'tsb', version: 'v1', trained_through: '2026-12-27T00:00:00-07:00', history_days: 15 },
+            slot_minutes: 15,
+            slot_probabilities: [0, 0.1],
             windows: [
               { start: '2026-12-27T06:15:00-07:00', end: '2026-12-27T06:30:00-07:00', probability: 0.8 },
               { start: '2026-12-27T13:00:00-07:00', end: '2026-12-27T13:10:00-07:00', probability: 0.1 },
@@ -108,17 +112,21 @@ describe('nightly run', () => {
     expect(ws).toHaveBeenCalledTimes(1);
     expect(ws).toHaveBeenCalledWith(HA, 'ha-token', { type: 'calendar/event/delete', entity_id: 'calendar.recirc_preheat', uid: 'old-1' });
 
-    // 0.1 dropped; 5-min lead; stretched/kept within 10–60 min.
+    // 0.1 dropped; the learner's windows already carry the lead, so they're written as given.
     expect(creates(calls).map((e) => [e.start_date_time, e.end_date_time])).toEqual([
-      ['2026-12-27T06:10:00-07:00', '2026-12-27T06:30:00-07:00'],
-      ['2026-12-27T18:55:00-07:00', '2026-12-27T19:20:00-07:00'],
+      ['2026-12-27T06:15:00-07:00', '2026-12-27T06:30:00-07:00'],
+      ['2026-12-27T19:00:00-07:00', '2026-12-27T19:20:00-07:00'],
     ]);
     expect(creates(calls)[0]).toMatchObject({ entity_id: 'calendar.recirc_preheat', summary: 'Preheat hot water' });
     expect(creates(calls)[0].description).toBe('[learned:recirc] mode=shadow model=tsb@v1 p=0.80');
 
     const plan = calls.find((c) => c.method === 'PUT')!;
-    expect(JSON.parse(plan.body!)).toMatchObject({ mode: 'shadow', model: { id: 'tsb', version: 'v1' } });
-    expect(JSON.parse(plan.body!).windows).toHaveLength(2);
+    expect(JSON.parse(plan.body!)).toMatchObject({ mode: 'shadow', model: { id: 'tsb', version: 'v1', history_days: 15 } });
+    // Local time with the zone's offset, as the learner's contract asks.
+    expect(JSON.parse(plan.body!).windows).toEqual([
+      { start: '2026-12-27T06:15:00-07:00', end: '2026-12-27T06:30:00-07:00', probability: 0.8 },
+      { start: '2026-12-27T19:00:00-07:00', end: '2026-12-27T19:20:00-07:00', probability: 0.5 },
+    ]);
 
     // Nothing is pressed, ever: no service call besides calendar.create_event.
     expect(calls.filter((c) => c.url.includes('/api/services/') && !c.url.endsWith('/calendar/create_event'))).toEqual([]);
@@ -128,7 +136,7 @@ describe('nightly run', () => {
     expect(state.lastScore).toMatchObject({ date: '2026-12-26', hits: 7, draws: 10 });
     const status = renderLearnedStatus([navienRecirc], readStore(), NOW)[0];
     expect(status).toContain('(shadow)');
-    expect(status).toContain('today: 06:10–06:30, 18:55–19:20');
+    expect(status).toContain('today: 06:15–06:30, 19:00–19:20');
   });
 
   it('reports a live automation that is on in shadow mode, once', async () => {
@@ -192,9 +200,10 @@ describe('weekly report', () => {
     const [text] = await runWeekly([navienRecirc], deps());
     expect(posts).toEqual([text]);
     expect(text).toContain('week 2026-12-20 → 2026-12-26 (shadow)');
-    expect(text).toContain('Hit rate 80% (last week 50%): 16 of 20');
+    expect(text).toContain('Hit rate 80% (last week 50%): 16 of 20 cold-start draws were covered by a window');
     expect(text).toContain('Misses 4 · 💤 wasted windows 2 of 8 · 2 day(s) scored');
     expect(text).toContain('recirculation 80 min · burner 180 min · gas 1.00 CCF');
+    expect(text).toContain('A "nobody home" rule (not applied) would have skipped 2 window(s): 2 fewer wasted, 0 hit(s) lost');
     expect(text).toContain('Shadow mode');
   });
 });

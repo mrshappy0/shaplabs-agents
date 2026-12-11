@@ -2,7 +2,9 @@
  * Client for the HomeData learner (a Python service in shaplabs-homedata, on
  * the `homedata` Docker network). It trains the models, predicts windows,
  * keeps the plans Mastra wrote and scores them against what really happened.
- * Contract: shaplabs-homedata docs/learner-api.md.
+ * Contract: shaplabs-homedata docs/learner-api.md (v1). Windows already include
+ * the learner's lead time and mean "keep the pipes hot from start to end".
+ * Scores count cold-start draws (`draws`); `all_draws` counts every draw.
  *
  * Env:
  *   LEARNER_URL    e.g. http://homedata-learner:8080
@@ -12,8 +14,11 @@ import { z } from 'zod';
 
 export const modelInfoSchema = z.object({
   id: z.string(),
+  /** The learner's code version, e.g. 0.1.0. */
   version: z.string().optional(),
+  /** End of the last complete day the model learned from. */
   trained_through: z.string().optional(),
+  history_days: z.number().optional(),
 });
 
 export const windowSchema = z.object({
@@ -35,7 +40,11 @@ export const dayScoreSchema = z.object({
   mode: z.enum(['shadow', 'live']).optional(),
   model: modelInfoSchema.optional(),
   windows: z.number(),
+  window_minutes: z.number().nullable().optional(),
+  /** Cold-start draws: began 20+ min after the previous one ended (pipes cold). Only these need a preheat. */
   draws: z.number(),
+  /** Every draw, cold or not. */
+  all_draws: z.number().nullable().optional(),
   hits: z.number(),
   misses: z.number(),
   wasted_windows: z.number(),
@@ -43,6 +52,11 @@ export const dayScoreSchema = z.object({
   recirc_minutes: z.number().nullable().optional(),
   burner_minutes: z.number().nullable().optional(),
   gas_ccf: z.number().nullable().optional(),
+  /** What a "skip the window if nobody is home" rule would have changed. Measured only, never applied. */
+  presence_guard: z
+    .object({ windows_skipped: z.number(), wasted_avoided: z.number(), hits_lost: z.number() })
+    .nullable()
+    .optional(),
 });
 
 export type ModelInfo = z.infer<typeof modelInfoSchema>;

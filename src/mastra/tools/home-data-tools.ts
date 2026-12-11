@@ -18,6 +18,7 @@ Schemas:
   features.slot_usage (per 15-minute slot), features.daily_hot_water (per day). Check columns first with
   SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'features' ORDER BY 1;
 - ha: raw Home Assistant states written by Scribe (large; filter by entity_id and time, and aggregate).
+- learner: learner.daily_scores, one row per scored day of a learned schedule (hit rate, misses, wasted windows, gas).
 Entities of interest: sensor.navien_water_flow, binary_sensor.navien_boiler_active, binary_sensor.navien_recirculation_running,
 sensor.navien_outlet_temp, sensor.navien_inlet_temp, sensor.navien_gas_total (CCF, cumulative), person.atomos, person.ivori.
 Rules: a single SELECT or WITH ... SELECT, no comments, no semicolons in the middle. At most 200 rows come back and the query is

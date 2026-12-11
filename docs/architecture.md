@@ -222,12 +222,17 @@ learned-schedules-workflow (nightly) ─ window rules ─▶ HA calendar (one pe
 ```
 
 Nightly, for each use case on its own:
-1. Ask the learner to score yesterday's plan against what happened (draws
-   inside a window = hits, outside = misses, windows without a draw = wasted;
-   recirculation/burner minutes and gas). The learner stores the scores.
+1. Ask the learner to score yesterday's plan against what happened. It counts
+   cold-start draws (20+ min after the previous one, so the pipes were cold):
+   inside a window or up to 5 min after = hit, otherwise miss; a window with
+   no draw at all = wasted; plus recirculation/burner minutes and gas, and
+   what a "nobody home" rule would have changed (measured, never applied).
+   The learner stores the scores. Contract: shaplabs-homedata `docs/learner-api.md`.
 2. Ask the predictor for today's windows (the learner, by default; a use case
    can plug in another `Predictor`), and apply the use case's window rules:
-   probability floor, lead time, min/max length, merge gap, max per day.
+   probability floor, lead time, min/max length, merge gap, max per day. The
+   learner's windows already include its lead, so for recirculation the rules
+   are only a safety net. A window means "keep the pipes hot from start to end".
 3. Replace today's events on the use case's calendar. Only events with the
    `[learned:<id>]` marker are deleted; anything a person added stays.
 4. Save the plan to the learner, so the next night scores exactly what was written.

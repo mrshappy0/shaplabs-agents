@@ -28,7 +28,7 @@ export function renderLearnedStatus(defs: LearnedScheduleDef[], store: AgentStor
     } else {
       parts.push(s?.lastRunAt ? 'no plan for today' : 'first plan after the next nightly run');
     }
-    if (s?.lastScore) parts.push(`${s.lastScore.date}: ${s.lastScore.hits}/${s.lastScore.draws} covered, ${s.lastScore.wastedWindows} wasted`);
+    if (s?.lastScore) parts.push(`${s.lastScore.date}: ${s.lastScore.hits}/${s.lastScore.draws} cold starts covered, ${s.lastScore.wastedWindows} wasted`);
     if (s?.lastOutcome?.startsWith('failed')) parts.push(`last run ${s.lastOutcome}`);
     if (s?.warning) parts.push(`⚠️ ${s.warning}`);
     return parts.join(' · ');

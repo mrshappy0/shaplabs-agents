@@ -104,7 +104,7 @@ See [architecture → Flow 7](architecture.md#flow-7-learned-schedules-home-assi
 
 In Home Assistant, per use case:
 1. A **Local Calendar** with the use case's entity id (recirculation: `calendar.recirc_preheat`).
-2. For live mode only, an automation that acts on it (recirculation: `automation.recirc_preheat_from_calendar`, triggered by a calendar event start on `calendar.recirc_preheat`, pressing `button.navien_hot_button`). Keep it **off** in shadow mode: the nightly run reports it if it's on.
+2. For live mode only, an automation that acts on it (recirculation: `automation.recirc_preheat_from_calendar`, while an event of `calendar.recirc_preheat` is on: press `button.navien_hot_button` at its start and again every ~15 min until it ends, since a window means "keep the pipes hot from start to end"). The learner's database role `mastra_ro` and its password come from shaplabs-homedata's one-time SQL (`docs/one-time/2026-12-12-learner-and-mastra-roles.sql`); the password ends up in `/mnt/user/appdata/HomeData/secrets/mastra_ro_password` on Tower. Keep it **off** in shadow mode: the nightly run reports it if it's on.
 
 The container joins the external `homedata` Docker network (docker-compose.yml); it must exist before a deploy (it does on Tower, created by the HomeData stack).
 
