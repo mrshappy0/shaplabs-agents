@@ -164,6 +164,11 @@ describe('chatModelRouter with Mastra ModelSelectionProcessor', () => {
     expect(model.doDecide).toHaveBeenCalledOnce();
   });
 
+  it('routes a plain question at the confidence seen in prod (0.72) to gpt-5-mini', async () => {
+    const model = decisionModel(() => ({ type: 'choice', choice: 'read-only', probabilities: { 'read-only': 0.72, 'act-or-diagnose': 0.28 } }));
+    expect(await route('which containers have updates?', model)).toEqual({ model: CHAT_CHEAP_MODEL, activeTools: READ_ONLY_CHAT_TOOLS });
+  });
+
   it('stays on gpt-5.2 below the confidence threshold', async () => {
     const model = decisionModel(() => ({ type: 'choice', choice: 'read-only', probabilities: { 'read-only': 0.6, 'act-or-diagnose': 0.4 } }));
     expect(await route("what's pending?", model)).toEqual({});
