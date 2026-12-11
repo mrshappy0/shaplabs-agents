@@ -80,7 +80,7 @@ Each monitor agent runs once its variables are set; until then `/agents` shows i
 
 | Variable | Description |
 |---|---|
-| `MASTRA_JWT_SECRET` | A 256-bit hex secret used to sign and verify JWT tokens. Generate one with `openssl rand -hex 32`. Guards all `/api/*` routes — the Discord and Inngest routes are public. See [Studio access](#studio-access) for how to generate a bearer token. |
+| `MASTRA_JWT_SECRET` | A 256-bit hex secret used to sign and verify JWT tokens. Generate one with `openssl rand -hex 32`. Guards all `/api/*` routes — the Discord route is public. See [Studio access](#studio-access) for how to generate a bearer token. |
 
 ---
 
@@ -153,9 +153,9 @@ Discord will send a verification ping — the server must be running for this to
 
 ## 3. Tailscale Funnel
 
-Tailscale Funnel exposes the `/discord` route to the public internet so Discord can POST interaction events (slash commands, button clicks) to it. Nothing else needs to be public: chat uses the outbound Discord Gateway, Inngest calls Mastra directly, and Studio is for you on your LAN or tailnet.
+Tailscale Funnel exposes the `/discord` route to the public internet so Discord can POST interaction events (slash commands, button clicks) to it. Nothing else needs to be public: chat uses the outbound Discord Gateway, schedules run inside Mastra, and Studio is for you on your LAN or tailnet.
 
-**Funnel only `/discord`, never the whole port.** Funneling `/` would put Studio, `/api` and `/inngest` on the internet.
+**Funnel only `/discord`, never the whole port.** Funneling `/` would put Studio and `/api` on the internet.
 
 ```bash
 # Expose only /discord (foreground — dev)
@@ -178,46 +178,41 @@ tailscale funnel status
 
 ---
 
-## 4. Inngest (cron scheduler)
+## 4. Schedules (built into Mastra)
 
-Inngest drives the daily cron schedule and handles durable workflow execution.
+Nothing to install or run: Mastra's built-in scheduler starts with `pnpm dev`
+and the built server, and keeps its schedules in the same LibSQL database
+(`mastra.db`). See [architecture: how the schedules work](architecture.md#how-the-schedules-work)
+for missed ticks, double-run protection and time zones.
 
-```bash
-# Install the Inngest CLI globally (once)
-npm install -g inngest-cli
-
-# Start the Inngest dev server (keep this running alongside Mastra)
-npx inngest-cli@latest dev -u http://localhost:4111/inngest
-```
-
-The Inngest dev server UI opens at [http://localhost:8288](http://localhost:8288). You can inspect function runs, trigger workflows manually, and see cron schedules here.
-
-The cron is configured in `src/mastra/workflows/docker-cron-workflow.ts`:
+The daily check is declared in `src/mastra/workflows/docker-cron-workflow.ts`:
 
 ```
-cron: '0 18 * * *'   →   Daily at 18:00 UTC (12:00 PM MDT / 11:00 AM MST)
+cron: '0 18 * * *', timezone: 'UTC'   →   Daily at 18:00 UTC (12:00 PM MDT / 11:00 AM MST)
 ```
 
-Change the cron expression there to adjust the schedule.
+Change it there to adjust the schedule; the next boot updates the stored row.
+To see, pause, resume or run a schedule now, open Studio → Workflows →
+Schedules (`http://localhost:4111/workflows/schedules` in dev).
+
+Don't set `MASTRA_WORKERS`: it moves scheduled workflows onto Mastra's evented
+engine, which this single-process setup doesn't use.
 
 ---
 
 ## 5. Running the full stack
 
-Three processes need to be running:
+Two processes need to be running:
 
 ```bash
-# Terminal 1 — Inngest dev server
-npx inngest-cli@latest dev -u http://localhost:4111/inngest
-
-# Terminal 2 — Mastra (starts the agent server + Discord gateway WebSocket)
+# Terminal 1 — Mastra (agent server, Discord gateway WebSocket, scheduler)
 pnpm dev
 
-# Terminal 3 — Tailscale Funnel (for Discord interactions)
+# Terminal 2 — Tailscale Funnel (for Discord interactions)
 tailscale funnel --set-path=/discord http://127.0.0.1:4111/discord
 ```
 
-Once all three are up:
+Once both are up:
 - `/docker-check` in Discord triggers a manual check
 - Typing any message in the channel goes to the agent
 - The daily cron fires automatically at 18:00 UTC
@@ -332,7 +327,7 @@ install -m 600 -o root -g root /dev/null /mnt/user/appdata/mastra-app/secrets.en
 
 Don't keep secrets in the Compose Manager project directory on the flash drive (`/boot/config/...`). The flash drive is FAT32, so file permissions don't apply, and the `flash` SMB share can expose it on the network. `docker-compose.yml` reads `/mnt/user/appdata/mastra-app/secrets.env` by default. For a local run, point it at your repo `.env` with `MASTRA_ENV_FILE=.env docker compose up`.
 
-(`DATABASE_URL`, `DISCORD_PENDING_PATH`, and `INNGEST_BASE_URL` are set automatically by `docker-compose.yml` — don't include them in `.env`.)
+(`DATABASE_URL` and `DISCORD_PENDING_PATH` are set automatically by `docker-compose.yml` — don't include them in `.env`.)
 
 **5. Start the stack** in Compose Manager.
 
@@ -386,7 +381,6 @@ These variables are automatically set by `docker-compose.yml` and override anyth
 |---|---|---|
 | `DATABASE_URL` | `file:/data/mastra.db` | SQLite path inside the container |
 | `DISCORD_PENDING_PATH` | `/data/discord-pending.json` | Pending approval state path |
-| `INNGEST_BASE_URL` | `http://inngest:8288` | Points to the Inngest sidecar container |
 
 The `/data` directory inside the container is mounted from `/mnt/user/appdata/mastra` on the host.
 
