@@ -36,23 +36,23 @@ dockerUpdateCycleWorkflow internals:
       → dockerClassifierAgent (gpt-5-mini, no tools): changelog summaries; concerns can only escalate safe → reviewFirst
       → auto-apply safe updates → Discord embed (+ buttons for reviewFirst)
 
-Inngest cron (daily 18:00 UTC)
+Mastra schedule (daily 18:00 UTC)
     └─▶ dockerCronWorkflow ──▶ dockerUpdateCycleWorkflow (directly — no agent)
 
 dockerApplyUpdatesWorkflow ──(each container on a new image)──▶ post-update watchdog
-    Inngest event workflow.post-update-watchdog-workflow (future ts) ──▶ postUpdateWatchdogWorkflow
+    one-off Mastra schedule per container (runAt) ──▶ postUpdateWatchdogWorkflow
       senses: Unraid container state at +5/+15/+30/+60 min → rules (no LLM)
       problem + budget left → watchdogAgent (gpt-5-mini, no tools): recovered / keep-watching / regression
-      keep-watching → scheduleNextCheck (clamped, one pending wake per container) → next event
-    Inngest cron (every 30 min) ──▶ same workflow, heartbeat: re-arm lost wakes, close watches > 24 h
+      keep-watching → scheduleNextCheck (clamped, one pending wake per container) → next one-off schedule
+    Mastra schedule (every 30 min) ──▶ same workflow, heartbeat: re-arm lost wakes, close watches > 24 h
 
 Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, HA experiment)
-    Inngest event workflow.monitor-agents-workflow (key "<agent>:main", future ts) ──▶ monitorAgentsWorkflow
+    one-off Mastra schedule per monitor (key "<agent>:main", runAt) ──▶ monitorAgentsWorkflow
       senses: each agent's APIs → findings with stable ids (no LLM)
       nothing new → next routine check (15 min – 6 h, per agent)
       new findings + budget → monitorAgent (gpt-5-mini, no tools): alert or let go, optional next-check
       otherwise → rules post the alert
-    Inngest cron (every 30 min) ──▶ same workflow, heartbeat: arm any monitor without a pending wake
+    Mastra schedule (every 30 min) ──▶ same workflow, heartbeat: arm any monitor without a pending wake
 ```
 
 ## Request flows
@@ -94,11 +94,47 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
 5. Apply workflow: preflight re-check → Unraid mutation → verification
 6. Posts apply result embed to channel
 
-### Flow 4: Inngest cron (daily)
+### Flow 4: Scheduled daily check
 
-1. Inngest fires `dockerCronWorkflow` at `0 18 * * *` (UTC)
+1. Mastra's built-in scheduler fires `dockerCronWorkflow` at `0 18 * * *` (`timezone: 'UTC'`)
 2. Its single step runs `dockerUpdateCycleWorkflow` **directly** — no LLM manager deciding whether to check, so the scheduled run is deterministic
 3. Full check + auto-apply + Discord report — identical to Flow 2
+
+#### How the schedules work
+
+All scheduling runs inside the mastra container on Mastra's built-in scheduler
+(no sidecar). It polls the `mastra_schedules` table in `mastra.db` (LibSQL)
+every 10 seconds, or sooner when the next fire is due.
+
+| Schedule | Row id | When |
+|---|---|---|
+| Daily update check | `wf_docker-cron-workflow` | `0 18 * * *` UTC |
+| Watchdog heartbeat | `wf_post-update-watchdog-workflow` | every 30 min |
+| Monitor heartbeat | `wf_monitor-agents-workflow` | every 30 min |
+| Agent wakes | `schedule_wake-<key>` | one-off (`runAt`), one row per key |
+
+- **Declared in code.** The three recurring ones are the `schedule` field on
+  their workflows. At boot Mastra creates or updates their rows; an unchanged
+  config keeps the stored next fire time.
+- **Missed ticks.** A fire that came due while the container was down (deploy,
+  restart, Tower reboot) runs once on the first tick after boot. Several missed
+  occurrences still run once; nothing is replayed in a burst.
+- **No double runs.** Each occurrence is claimed with a compare-and-swap on the
+  row's next fire time before the run starts, and the run id is derived from
+  it (`sched_<rowId>_<fireAt>`). Delivery is best-effort: if the process dies
+  between the claim and the start, that occurrence is skipped (the heartbeats
+  re-arm lost agent wakes; the daily check runs again the next day).
+- **Time zone.** Every schedule passes `timezone: 'UTC'`, so fire times don't
+  depend on the container's TZ.
+- **Engine.** Scheduled workflows run on the default in-process engine. Don't
+  set `MASTRA_WORKERS`: when it is set, Mastra builds every workflow that
+  declares `schedule` on the evented engine instead (a test checks this).
+- **Flow control.** Mastra's scheduler has none, so the watchdog and monitor
+  workflows run each wake through a flow gate (`src/autonomy/flow-gate.ts`):
+  one at a time, at most 30 / 60 starts an hour, extra ones wait.
+- **Seeing them.** Studio → Workflows → Schedules (`/studio/workflows/schedules`)
+  lists every row with its next fire and trigger history, and can pause or
+  resume one. The API is `GET /api/schedules` (JWT).
 
 ### Flow 5: Post-update watchdog (event-driven)
 
@@ -106,8 +142,8 @@ The first agent built on the "cheap senses, expensive brain" pattern
 ([design](design-event-driven-agents.md)). Code in `src/autonomy/`.
 
 1. When an apply run puts a container on a new image, `startWatches()` records a
-   watch and schedules the first look 5 minutes later: an Inngest event for
-   `post-update-watchdog-workflow` with a future `ts`.
+   watch and schedules the first look 5 minutes later: a one-off Mastra
+   schedule (`runAt`) for `post-update-watchdog-workflow`.
 2. Each wake first checks it is still the container's current wake (an older
    one is ignored), then reads the container from the Unraid API and applies
    rules: missing, not running, restart loop, failing healthcheck, or restarted
@@ -185,9 +221,8 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | Concern | How it's handled |
 |---|---|
 | Discord interaction authenticity | Ed25519 signature verified on every POST to `/discord` using `DISCORD_PUBLIC_KEY` |
-| Public exposure | Tailscale Funnel publishes **only `/discord`** (`--set-path=/discord`). `/api`, `/studio` and `/inngest` are reachable on the LAN/tailnet only. Never funnel `/` — that would put the whole server on the internet. |
-| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>`. `/discord` and `/inngest` are custom routes outside `/api` (Mastra reserves `/api/*` for its built-in routes) and skip JWT: Discord requests are signature-verified. Studio is served at `/studio` (the page is static; its API calls still need the token). |
-| Inngest endpoint | The Inngest client runs in dev mode without a signing key, so `/inngest` can't tell who is calling. It isn't funneled, and `internalOnly()` (`src/server/internal-only.ts`) answers 404 to any request that came through a proxy (Tailscale, Traefik, Cloudflare), so the sidecar's direct Docker-network calls are the only ones served. |
+| Public exposure | Tailscale Funnel publishes **only `/discord`** (`--set-path=/discord`). `/api` and `/studio` are reachable on the LAN/tailnet only. Never funnel `/` — that would put the whole server on the internet. |
+| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>`. `/discord` is a custom route outside `/api` (Mastra reserves `/api/*` for its built-in routes) and skips JWT: Discord requests are signature-verified. Studio is served at `/studio` (the page is static; its API calls still need the token). |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
 | Mastra channel webhook | Mastra registers `POST /api/agents/dockerManagerAgent/channels/discord/webhook` without auth; it would accept forged "forwarded Gateway events" from anyone holding the bot token. We don't use it, so `hardenDiscordAdapter` makes it answer 404 (user middleware can't block it) |
@@ -207,19 +242,18 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/utils/update-rules.ts` | Rule-based safe / reviewFirst / skip classification and version normalisation |
 | `src/mastra/workflows/docker-update-cycle-workflow.ts` | Check workflow (deterministic steps; LLM only summarises changelogs) |
 | `src/mastra/workflows/docker-apply-updates-workflow.ts` | 3-step apply workflow: preflight → mutate → verify |
-| `src/mastra/workflows/docker-cron-workflow.ts` | Inngest cron wrapper: runs the check workflow directly |
-| `src/mastra/workflows/post-update-watchdog-workflow.ts` | Inngest workflow for watchdog wakes (event + 30-min heartbeat cron), with flow control |
+| `src/mastra/workflows/docker-cron-workflow.ts` | Daily schedule (18:00 UTC): runs the check workflow directly |
+| `src/mastra/workflows/post-update-watchdog-workflow.ts` | Workflow for watchdog wakes (one-off schedules + 30-min heartbeat schedule), with a flow gate |
 | `src/mastra/agents/watchdog-agent.ts` | Watchdog brain: gpt-5-mini, no tools, verdict + next-check delay |
-| `src/mastra/workflows/monitor-agents-workflow.ts` | Inngest workflow for all monitor agents (event + 30-min heartbeat cron), with flow control |
+| `src/mastra/workflows/monitor-agents-workflow.ts` | Workflow for all monitor agents (one-off schedules + 30-min heartbeat schedule), with a flow gate |
 | `src/mastra/agents/monitor-agent.ts` | Shared monitor brain: gpt-5-mini, no tools, alert or let go |
 | `src/autonomy/monitor.ts`, `src/autonomy/monitors/` | Generic monitor runner; one file per monitor agent |
-| `src/autonomy/` | Event-driven agent plumbing: limits (`config.ts`), budgets and spend log (`budget.ts`), self-scheduling (`schedule.ts`), presence message (`presence.ts`), the watchdog (`watchdog.ts`) |
+| `src/autonomy/` | Event-driven agent plumbing: limits (`config.ts`), budgets and spend log (`budget.ts`), self-scheduling as one-off Mastra schedules (`schedule.ts`), flow gate (`flow-gate.ts`), presence message (`presence.ts`), the watchdog (`watchdog.ts`) |
 | `src/mastra/tools/docker-tools.ts` | All Unraid/registry/GitHub tool definitions |
 | `src/utils/discord-tools.ts` | Discord embed builders for update and apply reports |
 | `src/utils/discord-bot.ts` | Discord REST API helpers (postMessage, editMessage, buttons) |
 | `src/utils/discord-pending.ts` | Read/write/expire pending approval state |
-| `src/mastra/inngest/index.ts` | Inngest client configuration |
-| `src/mastra/storage.ts` | LibSQL (SQLite) storage — memory threads, traces, workflow state |
+| `src/mastra/storage.ts` | LibSQL (SQLite) storage — memory threads, traces, workflow state, schedules |
 | `src/scripts/register-discord-commands.ts` | One-shot slash command registration script |
 
 ## Technology choices
@@ -227,7 +261,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | Technology | Why |
 |---|---|
 | **Mastra** | Agent framework: handles LLM calls, Memory, tool routing, observability, workflow orchestration |
-| **Inngest** | Durable cron scheduling and workflow execution with retries and a local dev UI |
+| **Mastra schedules** | Built-in cron and one-off scheduling, stored in the same LibSQL database; no extra service to run |
 | **LibSQL / SQLite** | Zero-config local storage for Memory and traces — file on disk, no separate DB process |
 | **Discord Bot API + Gateway** | Bot token enables both slash commands (via HTTP interactions) and reading messages (via WebSocket Gateway) |
 | **Tailscale Funnel** | Exposes the local server to Discord's webhook delivery without a cloud host or open firewall port |

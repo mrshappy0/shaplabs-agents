@@ -33,14 +33,14 @@ afterEach(() => {
 });
 
 describe('scheduleNextCheck', () => {
-  it('sends a delayed Inngest event for the agent workflow', async () => {
+  it('schedules a one-off run of the agent workflow', async () => {
     const res = await scheduleNextCheck(AGENT, 'k', { delayMinutes: 30, reason: 'r' }, now);
     expect(res).toMatchObject({ accepted: true, delayMinutes: 30, scheduledFor: '2026-12-02T12:30:00.000Z' });
     expect(sent).toEqual([
       {
-        name: `workflow.${limits.workflowId}`,
-        data: { inputData: { key: 'k', wakeId: expect.any(String) } },
-        ts: Date.parse('2026-12-02T12:30:00Z'),
+        workflowId: limits.workflowId,
+        inputData: { key: 'k', wakeId: expect.any(String) },
+        runAt: Date.parse('2026-12-02T12:30:00Z'),
       },
     ]);
   });
@@ -70,7 +70,7 @@ describe('scheduleNextCheck', () => {
   it('keeps one pending wake per key: a new schedule makes the old wake stale', async () => {
     await scheduleNextCheck(AGENT, 'k', { delayMinutes: 30, reason: 'first' }, now);
     await scheduleNextCheck(AGENT, 'k', { delayMinutes: 60, reason: 'second' }, now);
-    const [first, second] = sent.map((e) => e.data.inputData.wakeId);
+    const [first, second] = sent.map((e) => e.inputData.wakeId);
 
     expect(Object.keys(readStore().wakes)).toEqual(['k']);
     expect(claimWake('k', first)).toBe(false);
@@ -89,10 +89,10 @@ describe('scheduleNextCheck', () => {
 
   it('reports a failed send and keeps the pending entry so the heartbeat can re-arm it', async () => {
     setWakeSender(async () => {
-      throw new Error('inngest down');
+      throw new Error('scheduler down');
     });
     const res = await scheduleNextCheck(AGENT, 'k', { delayMinutes: 30, reason: 'r' }, now);
-    expect(res).toMatchObject({ accepted: false, note: 'send failed: inngest down' });
+    expect(res).toMatchObject({ accepted: false, note: 'send failed: scheduler down' });
     expect(readStore().wakes.k).toBeDefined();
   });
 });

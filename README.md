@@ -8,7 +8,7 @@ A [Mastra](https://mastra.ai/) AI agent that manages Docker container updates on
 - **Classifies each update** with fixed rules: `safeToUpdate` (auto-applies), `reviewFirst` (needs your approval: major bumps, databases, breaking-change notes) or `skip` (pre-releases, containers without an Unraid template). An LLM summarises changelogs and can flag concerns, which only ever move an update to `reviewFirst`
 - **Posts results to Discord** — colour-coded embeds with per-container approval buttons for anything flagged for review
 - **Listens to your messages** — you can have a natural language conversation with the agent directly in the Discord channel; it remembers the last check and can apply updates on your say-so
-- **Runs on a schedule** — Inngest cron fires daily at 12:00 PM MST; safe updates apply automatically, review items appear in Discord waiting for you
+- **Runs on a schedule** — a Mastra schedule fires daily at 18:00 UTC (11:00 AM MST); safe updates apply automatically, review items appear in Discord waiting for you
 
 ## Quick start
 
@@ -20,10 +20,7 @@ pnpm install
 cp .env.example .env
 # edit .env — see docs/setup.md for what each var does
 
-# 3. Start the Inngest dev server (separate terminal)
-npx inngest-cli@latest dev -u http://localhost:4111/inngest
-
-# 4. Start Mastra
+# 3. Start Mastra (also runs the scheduler)
 pnpm dev
 ```
 
@@ -72,12 +69,9 @@ src/
     workflows/
       docker-update-cycle-workflow.ts   # Check: list → registry → changelog → classify → auto-apply safe
       docker-apply-updates-workflow.ts  # Apply: preflight → update → verify
-      docker-cron-workflow.ts     # Inngest cron (daily 18:00 UTC) → runs the check workflow directly
-      docker-cron-test-workflow.ts # Optional 2-min test cron (disabled by default)
+      docker-cron-workflow.ts     # Mastra schedule (daily 18:00 UTC) → runs the check workflow directly
     tools/
       docker-tools.ts             # Unraid API, Docker registry, GitHub release tools
-    inngest/
-      index.ts                    # Inngest client
   server/
     discord-gateway.ts          # Discord WebSocket listener (chat interface)
     discord-route.ts            # Hono route: verifies Discord signatures, handles interactions
@@ -129,7 +123,7 @@ Slash commands are still registered by hand (`make register-prod-guild`) when th
 
 ## Deploying to Unraid
 
-A `Dockerfile` and `docker-compose.yml` are included. Inngest runs as a sidecar container; data is persisted to `/mnt/user/appdata/mastra` on the host. The image is published to Docker Hub — no repo clone needed on Unraid.
+A `Dockerfile` and `docker-compose.yml` are included. Schedules run inside the mastra container; data is persisted to `/mnt/user/appdata/mastra` on the host. The image is published to Docker Hub — no repo clone needed on Unraid.
 
 **Workflow:**
 1. Build and push from Mac: `make push`

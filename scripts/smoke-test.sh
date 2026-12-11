@@ -6,7 +6,7 @@
 # route under the reserved /api prefix) slip through. This starts the real
 # build with dummy settings, checks the routes we depend on, and fails with
 # the server log if anything is off. No network calls leave the runner:
-# no Discord token (gateway stays off) and no Inngest server.
+# no Discord token (gateway stays off).
 set -euo pipefail
 
 PORT=4111
@@ -41,12 +41,22 @@ c=$(code -X POST "${BASE}/discord" -H 'Content-Type: application/json' -d '{"typ
 [ "$c" = 401 ] || fail "/discord unsigned POST returned $c, expected 401 (route missing or signature check off?)"
 echo "ok: /discord rejects unsigned requests (401)"
 
-c=$(code "${BASE}/inngest")
-[ "$c" = 200 ] || fail "/inngest returned $c, expected 200"
-echo "ok: /inngest serves (200)"
-
 c=$(code "${BASE}/api/agents")
 [ "$c" = 401 ] || fail "/api/agents without token returned $c, expected 401 (JWT auth not enforced?)"
 echo "ok: /api/* requires a token (401)"
+
+# The built-in scheduler registered the declared schedules in storage.
+TOKEN=$(node -e '
+const c = require("node:crypto");
+const b = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const now = Math.floor(Date.now() / 1000);
+const data = b({ alg: "HS256", typ: "JWT" }) + "." + b({ sub: "ci-smoke", iat: now, exp: now + 300 });
+process.stdout.write(data + "." + c.createHmac("sha256", process.env.MASTRA_JWT_SECRET).update(data).digest("base64url"));
+')
+schedules=$(curl -sf -H "Authorization: Bearer ${TOKEN}" "${BASE}/api/schedules") || fail "GET /api/schedules failed"
+for id in wf_docker-cron-workflow wf_post-update-watchdog-workflow wf_monitor-agents-workflow; do
+  echo "$schedules" | grep -q "\"${id}\"" || fail "schedule ${id} not registered: ${schedules}"
+done
+echo "ok: Mastra schedules registered (daily check + 2 heartbeats)"
 
 echo "smoke test passed"
