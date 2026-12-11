@@ -44,6 +44,7 @@ import {
   rebuildDaysFromEnv,
   reviewAlwaysFromEnv,
 } from '../../utils/update-rules';
+import { SUMMARY_TIMEOUT } from '../agents/timeouts';
 
 // Minimal execution context for calling a tool's `execute` directly from a
 // workflow step. These tools read env vars + their input, not the context;
@@ -788,6 +789,7 @@ async function summarizeChangelogs(
   try {
     const response = await agent.generate(prompt, {
       structuredOutput: { schema: llmSummarySchema },
+      modelSettings: { timeout: SUMMARY_TIMEOUT },
     });
     const names = new Set(items.map((i) => i.containerName));
     for (const item of response.object?.items ?? []) {

@@ -3,6 +3,7 @@ import { init, createStep } from '@mastra/inngest';
 import { inngest } from '../inngest';
 import { HEARTBEAT_KEY, brainOutputSchema, runWatchdogWake, type Think } from '../../autonomy/watchdog';
 import { WATCHDOG_MODEL } from '../agents/watchdog-agent';
+import { BRAIN_TIMEOUT } from '../agents/timeouts';
 import type { Mastra } from '@mastra/core/mastra';
 
 const { createWorkflow } = init(inngest);
@@ -14,7 +15,7 @@ export function mastraThink(mastra: Mastra): Think {
     const res = await agent.generate(prompt, {
       structuredOutput: { schema: brainOutputSchema },
       maxSteps: 1,
-      modelSettings: { maxOutputTokens: 4000 },
+      modelSettings: { maxOutputTokens: 4000, timeout: BRAIN_TIMEOUT },
     });
     return {
       output: res.object,

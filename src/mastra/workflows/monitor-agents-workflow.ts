@@ -5,6 +5,7 @@ import { inngest } from '../inngest';
 import { MONITOR_HEARTBEAT_KEY, monitorBrainSchema, runMonitorWake, type MonitorThink } from '../../autonomy/monitor';
 import { MONITORS } from '../../autonomy/monitors';
 import { MONITOR_MODEL } from '../agents/monitor-agent';
+import { BRAIN_TIMEOUT } from '../agents/timeouts';
 
 const { createWorkflow } = init(inngest);
 
@@ -14,7 +15,7 @@ export function monitorThink(mastra: Mastra): MonitorThink {
     const res = await agent.generate(prompt, {
       structuredOutput: { schema: monitorBrainSchema },
       maxSteps: 1,
-      modelSettings: { maxOutputTokens: 4000 },
+      modelSettings: { maxOutputTokens: 4000, timeout: BRAIN_TIMEOUT },
     });
     return {
       output: res.object,
