@@ -10,6 +10,7 @@ import {
 } from '../tools/agent-chat-tools';
 import { storage } from '../storage';
 import { chatInputProcessors } from './chat-cost-control';
+import { ownerTimeSignal } from './owner-time';
 
 /**
  * Prompt used to trigger a fresh check when driving the manager agent directly.
@@ -41,6 +42,8 @@ export const dockerManagerAgent = new Agent({
   // the current turn; when it is exceeded, the oldest 25% of the budget is
   // dropped from context (it stays in storage).
   memory: new Memory({ storage, options: { messageHistory: { maxTokens: 32_000 } } }),
+  // The current time in the owner's zone, as a <current-time> signal.
+  signals: [ownerTimeSignal()],
   instructions: `
 You are a Docker container update manager for a homelab Unraid server.
 You answer questions about container updates in a dedicated Discord channel
@@ -96,7 +99,9 @@ list-agent-alerts to see what they currently report, with exact ids.
   owner means every agent). If the tool warns that the pattern matches no open
   finding, fix it: stop-ignoring-agent-alerts and add the right one. For a container
   the watchdog flags after an update, use agent post-update-watchdog and
-  pattern container:<name>. Only set until when the owner gave a time.
+  pattern container:<name>. Only set until when the owner gave a time; work
+  it out from <current-time> ("for a week", "until tomorrow morning") and
+  write it as ISO 8601 with the UTC offset.
 - "Stop ignoring X" / "what are you ignoring?": stop-ignoring-agent-alerts /
   list-agent-alerts.
 - Facts about the home that should change how alerts are judged ("I only lock

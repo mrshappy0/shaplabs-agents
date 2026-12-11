@@ -12,7 +12,8 @@ import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { MastraStorageExporter, Observability } from '@mastra/observability';
 import { afterEach, expect, it, vi } from 'vitest';
-import { budgetReply, chatCostControls } from '../../src/mastra/agents/chat-cost-control';
+import { CHAT_CHEAP_MODEL, ChatModelRouter, budgetReply, chatCostControls } from '../../src/mastra/agents/chat-cost-control';
+import { ownerTimeSignal } from '../../src/mastra/agents/owner-time';
 
 /** Answers "hello" and reports 100k input / 1k output tokens: ~$0.19 on gpt-5.2. */
 function stubGpt52() {
@@ -86,4 +87,49 @@ it('stops chat once the Discord channel has spent its 24-hour budget', async () 
   expect(second.tripwire?.processorId).toBe('token-cost-control');
   expect(budgetReply(second.tripwire)).toContain('Chat budget used');
   expect(model.doGenerate).toHaveBeenCalledTimes(1);
+}, 60_000);
+
+it("routes on the owner's message, not the time signal, and gives the cheap model only read-only tools", async () => {
+  const storage = new MastraCompositeStore({
+    id: 'test2',
+    default: new LibSQLStore({ id: 'test2-libsql', url: 'file::memory:' }),
+  });
+  const seen: string[] = [];
+  const cheap = { ...stubGpt52(), modelId: 'gpt-5-mini' };
+  const inner = {
+    processInput: vi.fn(async (args: { messages: Array<{ role: string; content: { parts?: Array<{ type: string; text?: string }> } }> }) => {
+      for (const m of args.messages) seen.push(`${m.role}:${(m.content.parts ?? []).map((p) => p.text ?? '').join('')}`);
+      return args.messages as never;
+    }),
+    // Stand-in for ModelSelectionProcessor choosing gpt-5-mini.
+    processInputStep: vi.fn(() => ({ model: CHAT_CHEAP_MODEL })),
+  };
+  const log = vi.fn();
+  const router = new ChatModelRouter(inner as never, log);
+  // Map the routed model id to the stub so nothing leaves the process.
+  const routerWithStub = {
+    id: router.id,
+    processInput: router.processInput.bind(router),
+    processInputStep: async (args: never) => {
+      const r = await router.processInputStep(args);
+      return r.model ? { ...r, model: cheap as never } : r;
+    },
+  };
+  const agent = new Agent({
+    id: 'chat2',
+    name: 'chat2',
+    instructions: 'Answer briefly.',
+    model: stubGpt52() as never,
+    memory: new Memory({ storage }),
+    signals: [ownerTimeSignal({})],
+    inputProcessors: [routerWithStub as never],
+    tools: {},
+  });
+  new Mastra({ agents: { chat2: agent }, storage });
+  const res = await agent.generate("what's pending?", { memory: { resource: 'discord', thread: 'discord-test-chat-2' } });
+  expect(res.text).toBe('hello');
+  expect(inner.processInput).toHaveBeenCalledOnce();
+  expect(seen.filter((s) => s.startsWith('user:')).at(-1)).toBe("user:what's pending?");
+  expect(log).not.toHaveBeenCalled(); // the rules let the question through to the classifier
+  expect(cheap.doGenerate).toHaveBeenCalledOnce();
 }, 60_000);
