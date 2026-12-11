@@ -205,6 +205,21 @@ describe('chat messages', () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
+  it('says a cost limit stopped the message instead of "ran out of steps"', async () => {
+    const { onMessage } = handlers();
+    const { mastra, generate } = fakeMastra();
+    generate.mockResolvedValueOnce({
+      text: '',
+      tripwire: { processorId: 'token-cost-control', reason: 'chat daily cost limit', metadata: { scope: 'resource', maxCost: 2, usage: { estimatedCost: 2.1 } } },
+    });
+    const { thread, posts } = fakeThread(`discord:g1:${CHANNEL}`);
+
+    await call(onMessage, thread, msg("what's pending?"), vi.fn(), ctxFor(mastra));
+
+    expect(posts).toHaveLength(1);
+    expect((posts[0] as { raw: string }).raw).toContain('Chat budget used');
+  });
+
   it('still answers when the agent run fails', async () => {
     const { onMessage } = handlers();
     const { mastra, generate } = fakeMastra();
