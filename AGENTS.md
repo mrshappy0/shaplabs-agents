@@ -107,6 +107,7 @@ Top-level files define how your Mastra project is configured, built, and connect
 | `src/mastra/workflows/` | `docker-update-cycle-workflow` (check), `docker-apply-updates-workflow` (apply), `docker-cron-workflow` (daily Mastra schedule) |
 | `src/mastra/tools/` | Docker/Unraid/GitHub tool definitions |
 | `src/utils/` | Discord embed builders, Discord REST helpers, pending approval state |
+| `src/learned/` | Learned schedules: HA calendars planned nightly from learned usage (HomeData learner), scored, weekly report. Use cases in `use-cases/`; HA and HomeData clients in `src/integrations/`. See docs/architecture.md → Flow 7 |
 | `src/autonomy/` | Event-driven agents ("cheap senses, expensive brain"): budgets, self-scheduling, presence message, post-update watchdog, the generic monitor runner and the monitor agents (`monitors/`). See `docs/design-event-driven-agents.md` |
 | `src/scripts/register-discord-commands.ts` | One-shot Discord slash command registration |
 | `docs/setup.md` | Full setup guide |

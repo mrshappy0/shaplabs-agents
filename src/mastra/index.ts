@@ -11,16 +11,24 @@ import { dockerApplyUpdatesWorkflow } from './workflows/docker-apply-updates-wor
 import { dockerCronWorkflow } from './workflows/docker-cron-workflow';
 import { postUpdateWatchdogWorkflow } from './workflows/post-update-watchdog-workflow';
 import { monitorAgentsWorkflow } from './workflows/monitor-agents-workflow';
+import { learnedSchedulesWorkflow } from './workflows/learned-schedules-workflow';
 import { dockerClassifierAgent } from './agents/docker-classifier-agent';
 import { dockerManagerAgent } from './agents/docker-manager-agent';
 import { watchdogAgent } from './agents/watchdog-agent';
 import { monitorAgent } from './agents/monitor-agent';
 
 export const mastra = new Mastra({
-  // dockerCronWorkflow, postUpdateWatchdogWorkflow and monitorAgentsWorkflow
-  // declare `schedule`, so Mastra's built-in scheduler fires them (rows in
+  // dockerCronWorkflow, postUpdateWatchdogWorkflow, monitorAgentsWorkflow and
+  // learnedSchedulesWorkflow declare `schedule`, so Mastra's built-in scheduler fires them (rows in
   // LibSQL, see docs/architecture.md).
-  workflows: { dockerUpdateCycleWorkflow, dockerApplyUpdatesWorkflow, dockerCronWorkflow, postUpdateWatchdogWorkflow, monitorAgentsWorkflow },
+  workflows: {
+    dockerUpdateCycleWorkflow,
+    dockerApplyUpdatesWorkflow,
+    dockerCronWorkflow,
+    postUpdateWatchdogWorkflow,
+    monitorAgentsWorkflow,
+    learnedSchedulesWorkflow,
+  },
   agents: { dockerClassifierAgent, dockerManagerAgent, watchdogAgent, monitorAgent },
   // Studio has its own login (MASTRA_STUDIO_TOKEN); the API below keeps JWT auth.
   // See src/server/studio-auth.ts for why.
