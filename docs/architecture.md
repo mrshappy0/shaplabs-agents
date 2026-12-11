@@ -18,12 +18,12 @@ Discord Channel
     │                                                        ▼                 ▼
     │                                          dockerUpdateCycleWorkflow  dockerApplyUpdatesWorkflow
     │
-    ├─ User clicks /docker-check ──┐   No Interactions Endpoint URL: over the Gateway
+    ├─ User clicks /docker-check ──┐   Over the same Gateway connection
     │                              │     → discord-channel.ts (onSlashCommand / onAction)
-    ├─ User clicks approval button─┤   Interactions Endpoint URL set: Discord POSTs to
-    │                              │     Tailscale Funnel (/discord) → discord-route.ts (Ed25519)
+    ├─ User clicks approval button─┤   (the Discord app has no Interactions Endpoint URL)
+    │                              │
     │                              ▼
-    │                         discord-commands.ts  (same logic for both)
+    │                         discord-commands.ts
     │                              │
     │             /docker-check    │    approval button
     │                    ▼         │         ▼
@@ -81,10 +81,8 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
 
 ### Flow 2: `/docker-check` slash command
 
-1. The command reaches us one of two ways (Discord uses one, never both):
-   - **Gateway** (Discord app has no Interactions Endpoint URL): the adapter acknowledges it privately and Mastra calls `onSlashCommand` in `discord-channel.ts`. Unknown commands are refused, never sent to the LLM.
-   - **HTTP** (URL set): Discord POSTs to `https://<funnel>/discord`; `discord-route.ts` verifies the Ed25519 signature and acknowledges within 3 seconds.
-2. Both run `runDockerCheck` in `discord-commands.ts`
+1. The command arrives over the Gateway (the Discord app has no Interactions Endpoint URL): the adapter acknowledges it privately and Mastra calls `onSlashCommand` in `discord-channel.ts`. Unknown commands are refused, never sent to the LLM.
+2. It runs `runDockerCheck` in `discord-commands.ts`
 5. Runs `dockerUpdateCycleWorkflow` **directly** (no LLM manager in the path — "run a check now" is deterministic), which:
    - **Step 1**: Lists all containers from Unraid GraphQL API
    - **Step 2**: Checks each against its Docker registry for a digest change
@@ -98,7 +96,7 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
 
 ### Flow 3: User clicks an approval button
 
-1. The click arrives over the Gateway (`onAction` in `discord-channel.ts`, acknowledged as a deferred update, answers are private follow-ups) or at `/discord` (`discord-route.ts`). Other button ids go to Mastra's default action handler.
+1. The click arrives over the Gateway (`onAction` in `discord-channel.ts`, acknowledged as a deferred update, answers are private follow-ups). Other button ids go to Mastra's default action handler.
 2. `discord-commands.ts` checks `DISCORD_APPROVER_IDS` and decodes the `custom_id`: `apply_one:{runId}:{containerName}` or `apply_all:{runId}`
 3. Looks up the pending state from `discord-pending.json` using `runId`
 4. Fires `dockerApplyUpdatesWorkflow` for the selected container(s)
@@ -231,9 +229,9 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 
 | Concern | How it's handled |
 |---|---|
-| Discord interaction authenticity | Ed25519 signature verified on every POST to `/discord` using `DISCORD_PUBLIC_KEY` |
-| Public exposure | Tailscale Funnel publishes **only `/discord`** (`--set-path=/discord`). `/api` and `/studio` are reachable on the LAN/tailnet only. Never funnel `/` — that would put the whole server on the internet. |
-| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>`. `/discord` is a custom route outside `/api` (Mastra reserves `/api/*` for its built-in routes) and skips JWT: Discord requests are signature-verified. Studio is served at `/studio` (the page is static; its API calls still need the token). |
+| Discord interaction authenticity | Interactions arrive over the bot's own authenticated Gateway connection; there is no inbound Discord endpoint to forge requests against |
+| Public exposure | **Nothing is public.** The Discord Gateway is an outbound connection, so no Tailscale Funnel or open port is needed. `/api` and `/studio` are reachable on the LAN/tailnet only. Keep the Discord app's Interactions Endpoint URL empty. |
+| Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>`. Studio is served at `/studio` (the page is static; its API calls still need the token). |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
 | Chat on the cheap model | A message routed to gpt-5-mini only gets `check-docker-updates` and `list-agent-alerts`; it can't apply updates or change alerts and notes, whatever the model decides |
@@ -247,8 +245,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 |---|---|
 | `src/mastra/index.ts` | Wires everything: Mastra instance, server config, routes |
 | `src/server/discord-channel.ts` | Discord through Mastra Channels: chat, Gateway slash commands and buttons, adapter hardening |
-| `src/server/discord-commands.ts` | What slash commands and approval buttons do, shared by both transports |
-| `src/server/discord-route.ts` | Legacy HTTP interactions route (`/discord`), used while an Interactions Endpoint URL is set |
+| `src/server/discord-commands.ts` | What slash commands and approval buttons do |
 | `src/mastra/agents/docker-manager-agent.ts` | Primary agent: orchestrates workflows, talks to user, holds memory |
 | `src/mastra/agents/chat-cost-control.ts` | Chat agent's input processors: cost limits (TokenCostControl) and model routing (ModelSelectionProcessor) |
 | `src/mastra/agents/docker-classifier-agent.ts` | Changelog summariser: no tools; summaries and concerns only |
@@ -277,6 +274,4 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | **Mastra schedules** | Built-in cron and one-off scheduling, stored in the same LibSQL database; no extra service to run |
 | **LibSQL / SQLite** | Zero-config local storage for Memory, workflow state and schedules — file on disk, no separate DB process |
 | **DuckDB** | Embedded store for traces and metrics (`mastra-observability.duckdb` next to `mastra.db`). LibSQL keeps traces but can't answer metric queries, which the chat cost limits and Studio's Metrics page need. Mastra calls DuckDB a development store; its concerns (ephemeral disks, high volume) don't apply to one process with a persistent `/data` volume |
-| **Discord Bot API + Gateway** | Bot token enables both slash commands (via HTTP interactions) and reading messages (via WebSocket Gateway) |
-| **Tailscale Funnel** | Exposes the local server to Discord's webhook delivery without a cloud host or open firewall port |
-| **Node.js built-in WebSocket** | Discord Gateway connection — no extra dependency needed on Node 22+ |
+| **Discord Bot API + Gateway** | One outbound Gateway connection (Mastra Channels, `@chat-adapter/discord`) carries messages, slash commands and button clicks; REST (bot token) posts reports and buttons. No public endpoint needed |
