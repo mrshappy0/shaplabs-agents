@@ -8,12 +8,18 @@ importers:
 
   .:
     dependencies:
+      '@ai-sdk/openai':
+        specifier: ^4.0.133
+        version: 4.0.133(zod@4.6.7)
       '@mastra/auth':
         specifier: ^1.2.2
         version: 1.2.2
       '@mastra/core':
         specifier: ^1.89.0
         version: 1.89.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.3)(@opentelemetry/api@1.9.1)(express@5.3.0)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7)
+      '@mastra/duckdb':
+        specifier: ^1.19.4
+        version: 1.19.4(@mastra/core@1.89.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.3)(@opentelemetry/api@1.9.1)(express@5.3.0)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))
       '@mastra/inngest':
         specifier: ^1.11.7
         version: 1.11.7(@mastra/core@1.89.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.3)(@opentelemetry/api@1.9.1)(express@5.3.0)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(@opentelemetry/core@2.10.0(@opentelemetry/api@1.9.1))(express@5.3.0)(hono@4.13.24)(react@19.2.4)(typescript@5.9.3)(zod@4.6.7)
@@ -93,6 +99,12 @@ packages:
       express:
         optional: true
 
+  '@ai-sdk/openai@4.0.133':
+    resolution: {integrity: sha512-6WSeyM5spF0W2cIFq6e5Yl0mVWxPBYvIxeLdDqPwiWNHaUEYZ5MGiHacNTNcNXpLxX1OybNfbd5Mo72je/17rw==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      zod: ^3.25.76 || ^4.1.8
+
   '@ai-sdk/provider-utils@4.0.66':
     resolution: {integrity: sha512-tITCIYBJlxD4PmDIAI2VXb67yEbWRepvJBJrv2pIY5vMRUta51AFRxLlxm0IexRGdIBGuQ10+ClClZMXtawkbA==}
     engines: {node: '>=18.17'}
@@ -101,6 +113,12 @@ packages:
 
   '@ai-sdk/provider-utils@5.0.81':
     resolution: {integrity: sha512-pfvvdQ3d1WxdBuug/mnGEP6E48cPokwD8dMBnsFeeAUp0/rb/H2aj0f3mwOiY62gu/Cu5GO44e+SE5nDHyBWMA==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      zod: ^3.25.76 || ^4.1.8
+
+  '@ai-sdk/provider-utils@5.0.91':
+    resolution: {integrity: sha512-gNjTUeXwwvVjZuHLl8jYBmrimK8Z8ah7ZoLkZmvDlHXImUEvMfMKT3S2rQRG1jBPxXXRYFygmC5X1cNoeUnSTg==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -115,6 +133,10 @@ packages:
 
   '@ai-sdk/provider@4.0.38':
     resolution: {integrity: sha512-GElz70UUCuDFFyD6m6aQJFgRY0HEABQzB5otzgkrisYaF5mnss7o0upAmbBTSD6KWiM9h7lZm1ls2c7xzHR8CA==}
+    engines: {node: '>=22'}
+
+  '@ai-sdk/provider@4.0.40':
+    resolution: {integrity: sha512-NtOF+ZFG6L1LIADoPAWy3yKMJgUOMlnB26eF/Qo9G5rMT6QkorqjJ03jX+i0t0Qm8fpC6ZkL7cInn92r6cmngA==}
     engines: {node: '>=22'}
 
   '@azure/msal-common@16.18.0':
@@ -332,6 +354,52 @@ packages:
   '@discordjs/ws@1.2.3':
     resolution: {integrity: sha512-wPlQDxEmlDg5IxhJPuxXr3Vy9AjYq5xCvFWGJyD7w7Np8ZGu+Mc+97LCoEc/+AYCo2IDpKioiH0/c/mj5ZR9Uw==}
     engines: {node: '>=16.11.0'}
+
+  '@duckdb/node-api@1.5.2-r.2':
+    resolution: {integrity: sha512-IqFeTarPL9sImt8R6Y/NbNjTR95c7fksk9uFCpFLV0hxbIzbNCCF//xy2BgBqVJtU7/gk2eIpTJTvtE6FS2eog==}
+
+  '@duckdb/node-bindings-darwin-arm64@1.5.2-r.2':
+    resolution: {integrity: sha512-wA50u8kQxEXlf2ho1m/n8K4qdIWNNBUZ8xQ02x+9Vc12GAgabSlnXJOaZZFrby5Dj28y+mFBIfAEGftBeQKXaw==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@duckdb/node-bindings-darwin-x64@1.5.2-r.2':
+    resolution: {integrity: sha512-UJHIhxkHMpdzTnyXVqsGOZotG+TzwAqkX0POM20IkQVtWtFjPS52Kc9Q+qLrS8ZuabmnrFtX9AnlHNyPVqSqMA==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@duckdb/node-bindings-linux-arm64-musl@1.5.2-r.2':
+    resolution: {integrity: sha512-PVC9feqV+bgsnzGfiCv1pe+9mNqoC8k15/3Qmwhp6+AUloTNtk1ln9wlsHMUzhRfNG2wb2fN8P9PJ5zY5t/J/w==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@duckdb/node-bindings-linux-arm64@1.5.2-r.2':
+    resolution: {integrity: sha512-cAEALsSxYRzSfUgxAJCNbDZcmdlVQWvEKldd7r8lYWYZ7D2mxBjeLrF0WoL34vl+ZNEgqHAuqiv3I+wMU2dOXA==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@duckdb/node-bindings-linux-x64-musl@1.5.2-r.2':
+    resolution: {integrity: sha512-v2AUKCIHKq9+zFWmx+UdSWyxFLaT5wsWuTNID30pGBqGvwChxLGmm1szbHNxR7nNa00y2SGp9Gxoky0RS7YCwg==}
+    cpu: [x64]
+    os: [linux]
+
+  '@duckdb/node-bindings-linux-x64@1.5.2-r.2':
+    resolution: {integrity: sha512-9SgKECgVtkDK6+HLBbDKxW41ORj+BciQjSgERFfhnuPIDYhgx08wTPZcnaU7KxvNdOmndIn5OmjzKZ6Jrvwv0g==}
+    cpu: [x64]
+    os: [linux]
+
+  '@duckdb/node-bindings-win32-arm64@1.5.2-r.2':
+    resolution: {integrity: sha512-g5ZWK07c0Qh7UFhJC37iC5y8oW8ZqxEgpNM2vTFD3ShM9Rn1NDXkxA7zjcheHRI+My5T1JpE9kNpCvhzItJrgw==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@duckdb/node-bindings-win32-x64@1.5.2-r.2':
+    resolution: {integrity: sha512-VUMbdeXQHWKHEXVWtfVaOSu7Mb4jR9gT56Yzu9FHyLyP9ogY/D6wpeohY5gAHZS9PHQGGq24qRtCn5g6vUolqA==}
+    cpu: [x64]
+    os: [win32]
+
+  '@duckdb/node-bindings@1.5.2-r.2':
+    resolution: {integrity: sha512-A17A6pXB7SEBAm93POdmEG+f4vQWMSujUP8/hNUfDWjaqp4C5mUWFnyuBM4XiB4qyXXH3vbjis2TYsnxAN2xEQ==}
 
   '@e2b/dockerfile-utils@0.1.2':
     resolution: {integrity: sha512-05xv2gW5JRlHe/AJK6bpO7ux/+1CQDKT27icQWeH1caqq7YySfQ7NwuN4WHRe5rM2jCJH79fML0JWXTkbn4d6A==}
@@ -741,6 +809,12 @@ packages:
     engines: {node: '>=22.13.0'}
     peerDependencies:
       '@mastra/core': '>=1.22.0 <2.0.0'
+
+  '@mastra/duckdb@1.19.4':
+    resolution: {integrity: sha512-WeUIXdxFlvB42kuBMvXAJQDs9HUGqiyo7CXW38c8bQ7mwJlRkBjGGVAYZTa4odcTknsUMQI7Jn4bHGHoT0y9pw==}
+    engines: {node: '>=22.13.0'}
+    peerDependencies:
+      '@mastra/core': '>=1.80.0-0 <2.0.0-0'
 
   '@mastra/inngest@1.11.7':
     resolution: {integrity: sha512-2A1lo8bex2tMD5ueHI6NbPxNFlyXEIZcbH6ca739ZWwU8pUeWhH5AjZtjcRO3BL4hYQYrFkeZyCfYJYP0kvibw==}
@@ -2596,6 +2670,10 @@ packages:
     resolution: {integrity: sha512-kJezFj9YFAMLeORyi7aCLxLbD5/qWMQnoMVlVPyHIll7lgRJCc3JVln9Vgl9nwQi0YkMnhdGTMNn7CkRRAptMg==}
     engines: {node: '>=18.0.0'}
 
+  eventsource-parser@3.1.1:
+    resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
+    engines: {node: '>=18.0.0'}
+
   eventsource@2.0.2:
     resolution: {integrity: sha512-IzUmBGPR3+oUG9dUeXynyNmf91/3zUSJg1lCktzKw47OXuhco54U3r9B7O4XX+Rb1Itm9OZ2b0RkTs10bICOxA==}
     engines: {node: '>=12.0.0'}
@@ -4353,6 +4431,12 @@ snapshots:
       '@grpc/grpc-js': 1.14.3
       express: 5.3.0
 
+  '@ai-sdk/openai@4.0.133(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.91(zod@4.6.7)
+      zod: 4.6.7
+
   '@ai-sdk/provider-utils@4.0.66(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
@@ -4369,6 +4453,14 @@ snapshots:
       eventsource-parser: 3.1.0
       zod: 4.6.7
 
+  '@ai-sdk/provider-utils@5.0.91(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider': 4.0.40
+      '@standard-schema/spec': 1.1.0
+      '@workflow/serde': 4.1.0
+      eventsource-parser: 3.1.1
+      zod: 4.6.7
+
   '@ai-sdk/provider@2.0.5':
     dependencies:
       json-schema: 0.4.0
@@ -4378,6 +4470,10 @@ snapshots:
       json-schema: 0.4.0
 
   '@ai-sdk/provider@4.0.38':
+    dependencies:
+      json-schema: 0.4.0
+
+  '@ai-sdk/provider@4.0.40':
     dependencies:
       json-schema: 0.4.0
 
@@ -4707,6 +4803,47 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
+
+  '@duckdb/node-api@1.5.2-r.2':
+    dependencies:
+      '@duckdb/node-bindings': 1.5.2-r.2
+
+  '@duckdb/node-bindings-darwin-arm64@1.5.2-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-darwin-x64@1.5.2-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-linux-arm64-musl@1.5.2-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-linux-arm64@1.5.2-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-linux-x64-musl@1.5.2-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-linux-x64@1.5.2-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-win32-arm64@1.5.2-r.2':
+    optional: true
+
+  '@duckdb/node-bindings-win32-x64@1.5.2-r.2':
+    optional: true
+
+  '@duckdb/node-bindings@1.5.2-r.2':
+    dependencies:
+      detect-libc: 2.1.2
+    optionalDependencies:
+      '@duckdb/node-bindings-darwin-arm64': 1.5.2-r.2
+      '@duckdb/node-bindings-darwin-x64': 1.5.2-r.2
+      '@duckdb/node-bindings-linux-arm64': 1.5.2-r.2
+      '@duckdb/node-bindings-linux-arm64-musl': 1.5.2-r.2
+      '@duckdb/node-bindings-linux-x64': 1.5.2-r.2
+      '@duckdb/node-bindings-linux-x64-musl': 1.5.2-r.2
+      '@duckdb/node-bindings-win32-arm64': 1.5.2-r.2
+      '@duckdb/node-bindings-win32-x64': 1.5.2-r.2
 
   '@e2b/dockerfile-utils@0.1.2': {}
 
@@ -5150,6 +5287,11 @@ snapshots:
       - utf-8-validate
       - workflow
       - zod
+
+  '@mastra/duckdb@1.19.4(@mastra/core@1.89.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.3)(@opentelemetry/api@1.9.1)(express@5.3.0)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))':
+    dependencies:
+      '@duckdb/node-api': 1.5.2-r.2
+      '@mastra/core': 1.89.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.3)(@opentelemetry/api@1.9.1)(express@5.3.0)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7)
 
   '@mastra/inngest@1.11.7(@mastra/core@1.89.0(@bufbuild/protobuf@2.17.0)(@grpc/grpc-js@1.14.3)(@opentelemetry/api@1.9.1)(express@5.3.0)(zod-to-json-schema@3.25.1(zod@4.6.7))(zod@4.6.7))(@opentelemetry/core@2.10.0(@opentelemetry/api@1.9.1))(express@5.3.0)(hono@4.13.24)(react@19.2.4)(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
@@ -7193,6 +7335,8 @@ snapshots:
   events@3.3.0: {}
 
   eventsource-parser@3.1.0: {}
+
+  eventsource-parser@3.1.1: {}
 
   eventsource@2.0.2: {}
 

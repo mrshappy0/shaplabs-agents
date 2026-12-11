@@ -12,7 +12,7 @@ See [Mastra Skills section](#mastra-skills) for loading instructions.
 
 This is a **Mastra** homelab automation project written in TypeScript. It manages Docker container updates on an Unraid server and communicates through a dedicated Discord channel.
 
-**Stack:** Mastra · Inngest (cron) · LibSQL/SQLite (storage) · Discord Bot API + Gateway · Tailscale Funnel · OpenAI (gpt-5.2 / gpt-5-mini)
+**Stack:** Mastra · Inngest (cron) · LibSQL/SQLite (storage) · DuckDB (traces and cost metrics) · Discord Bot API + Gateway · Tailscale Funnel · OpenAI (gpt-5.2 / gpt-5-mini)
 
 See [docs/architecture.md](docs/architecture.md) for how the pieces connect.
 See [docs/setup.md](docs/setup.md) for environment variables and service configuration.
@@ -108,8 +108,8 @@ Top-level files define how your Mastra project is configured, built, and connect
 |---|---|
 | `src/mastra/index.ts` | Mastra instance, server config, auth, custom routes, Discord gateway startup |
 | `src/server/discord-gateway.ts` | Discord WebSocket Gateway — listens for messages, routes to agent |
-| `src/mastra/storage.ts` | LibSQL (SQLite) storage adapter |
-| `src/mastra/agents/` | `docker-manager-agent` (orchestrator, has Memory), `docker-classifier-agent` (LLM-only, no tools), `watchdog-agent` (post-update watchdog brain, no tools), `monitor-agent` (shared brain of the monitor agents, no tools) |
+| `src/mastra/storage.ts` | Composite storage: LibSQL (SQLite) for memory and workflows, DuckDB for observability (traces, cost metrics) |
+| `src/mastra/agents/` | `docker-manager-agent` (orchestrator, has Memory; cost limits and model routing in `chat-cost-control.ts`), `docker-classifier-agent` (LLM-only, no tools), `watchdog-agent` (post-update watchdog brain, no tools), `monitor-agent` (shared brain of the monitor agents, no tools) |
 | `src/mastra/workflows/` | `docker-update-cycle-workflow` (check), `docker-apply-updates-workflow` (apply), `docker-cron-workflow` (Inngest cron) |
 | `src/mastra/tools/` | Docker/Unraid/GitHub tool definitions |
 | `src/utils/` | Discord embed builders, Discord REST helpers, pending approval state |
@@ -126,7 +126,7 @@ Top-level files define how your Mastra project is configured, built, and connect
 - **Always verify Mastra APIs** against embedded docs (`node_modules/@mastra/*/dist/`) — APIs change frequently
 - **`pnpm`** is the package manager (not `npm`)
 - **`.env`** is never committed — copy `.env.example` and fill it in
-- **`mastra.db`** and **`discord-pending.json`** are local runtime files at the project root — gitignored, safe to delete to reset state
+- **`mastra.db`**, **`mastra-observability.duckdb`** and **`discord-pending.json`** are local runtime files at the project root — gitignored, safe to delete to reset state
 
 ## Mastra Skills
 

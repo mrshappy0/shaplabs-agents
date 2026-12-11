@@ -10,6 +10,8 @@ Discord Channel
     ├─ User types a message ──▶ Discord Gateway (WebSocket) ──▶ dockerManagerAgent
     │                           src/server/discord-gateway.ts    (gpt-5.2, with Memory)
     │                                                            Shared thread: discord-{channelId}-chat
+    │                                                            input processors: cost limits (TokenCostControl ×2),
+    │                                                            model router (plain read-only questions → gpt-5-mini)
     │                                                                 │ can run
     │                                                        ┌────────┴────────┐
     │                                                        ▼                 ▼
@@ -59,7 +61,16 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
 
 1. Discord Gateway (WebSocket, `discord-gateway.ts`) receives a `MESSAGE_CREATE` event
 2. Filters: must be in `DISCORD_CHANNEL_ID`, must not be a bot, must have content
-3. Calls `dockerManagerAgent.generate(message, { memory: { resource, thread } })`
+3. Calls `dockerManagerAgent.generate(message, { memory: { resource, thread } })`. Before the
+   model runs, the agent's input processors (`src/mastra/agents/chat-cost-control.ts`) apply:
+   - **Cost limits** (Mastra `TokenCostControl`, checked before every step): at most
+     `CHAT_TURN_BUDGET_USD` (default $0.50) per message and `CHAT_DAILY_BUDGET_USD` (default $2) for
+     all chat in any rolling 24 hours, read from the cost Mastra records for each model call. At 80%
+     of the daily limit one heads-up is posted; at a limit the agent stops and replies with what
+     happened and what still works.
+   - **Model routing** (Mastra `ModelSelectionProcessor`): plain read-only questions ("what's
+     pending?") run on gpt-5-mini with only the read-only tools; everything else stays on gpt-5.2.
+     See [Chat cost control](design-event-driven-agents.md#chat-cost-control) for the safety rules.
 4. Memory loads the last 20 messages from the shared thread (the conversation, not cron or slash-command results)
 5. The agent has two tools (`src/mastra/tools/docker-chat-tools.ts`):
    - `check-docker-updates`: runs the check workflow **report-only** (`autoApply: false`, `notify: 'never'`). Nothing is applied or posted; the agent summarises.
@@ -188,6 +199,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | Inngest endpoint | The Inngest client runs in dev mode without a signing key, so `/inngest` can't tell who is calling. It isn't funneled, and `internalOnly()` (`src/server/internal-only.ts`) answers 404 to any request that came through a proxy (Tailscale, Traefik, Cloudflare), so the sidecar's direct Docker-network calls are the only ones served. |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
+| Chat on the cheap model | A message routed to gpt-5-mini only gets `check-docker-updates` and `list-agent-alerts`; it can't apply updates or change alerts and notes, whatever the model decides |
 | Discord pending state | `discord-pending.json` stored locally; entries expire after 24h; `runId` is a timestamp-based opaque ID |
 
 ## Key files
@@ -198,6 +210,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/server/discord-gateway.ts` | Discord WebSocket Gateway — chat interface |
 | `src/server/discord-route.ts` | Hono route handler for Discord slash commands and button interactions |
 | `src/mastra/agents/docker-manager-agent.ts` | Primary agent: orchestrates workflows, talks to user, holds memory |
+| `src/mastra/agents/chat-cost-control.ts` | Chat agent's input processors: cost limits (TokenCostControl) and model routing (ModelSelectionProcessor) |
 | `src/mastra/agents/docker-classifier-agent.ts` | Changelog summariser: no tools; summaries and concerns only |
 | `src/utils/update-rules.ts` | Rule-based safe / reviewFirst / skip classification and version normalisation |
 | `src/mastra/workflows/docker-update-cycle-workflow.ts` | Check workflow (deterministic steps; LLM only summarises changelogs) |
@@ -214,7 +227,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/utils/discord-bot.ts` | Discord REST API helpers (postMessage, editMessage, buttons) |
 | `src/utils/discord-pending.ts` | Read/write/expire pending approval state |
 | `src/mastra/inngest/index.ts` | Inngest client configuration |
-| `src/mastra/storage.ts` | LibSQL (SQLite) storage — memory threads, traces, workflow state |
+| `src/mastra/storage.ts` | Composite storage: LibSQL (SQLite) for memory threads and workflow state, DuckDB for traces and cost/token metrics (30-day retention) |
 | `src/scripts/register-discord-commands.ts` | One-shot slash command registration script |
 
 ## Technology choices
@@ -223,7 +236,8 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 |---|---|
 | **Mastra** | Agent framework: handles LLM calls, Memory, tool routing, observability, workflow orchestration |
 | **Inngest** | Durable cron scheduling and workflow execution with retries and a local dev UI |
-| **LibSQL / SQLite** | Zero-config local storage for Memory and traces — file on disk, no separate DB process |
+| **LibSQL / SQLite** | Zero-config local storage for Memory and workflow state — file on disk, no separate DB process |
+| **DuckDB** | Embedded store for traces and metrics (`mastra-observability.duckdb` next to `mastra.db`). LibSQL keeps traces but can't answer metric queries, which the chat cost limits and Studio's Metrics page need. Mastra calls DuckDB a development store; its concerns (ephemeral disks, high volume) don't apply to one process with a persistent `/data` volume |
 | **Discord Bot API + Gateway** | Bot token enables both slash commands (via HTTP interactions) and reading messages (via WebSocket Gateway) |
 | **Tailscale Funnel** | Exposes the local server to Discord's webhook delivery without a cloud host or open firewall port |
 | **Node.js built-in WebSocket** | Discord Gateway connection — no extra dependency needed on Node 22+ |

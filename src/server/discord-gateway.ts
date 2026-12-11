@@ -32,6 +32,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { DISCORD_USER_ID_KEY } from '../mastra/tools/agent-chat-tools';
 import { postMessage, chunkMessage } from '../utils/discord-bot';
 import { CHAT_TIMEOUT, isAgentTimeout } from '../mastra/agents/timeouts';
+import { budgetReply } from '../mastra/agents/chat-cost-control';
 
 const INTENTS = 1 | 512 | 32768;
 
@@ -93,7 +94,8 @@ async function handleUserMessage(
     },
   });
 
-  const text = result.text?.trim() || fallbackReply(result);
+  // A cost limit stopped the turn: say so instead of "ran out of steps".
+  const text = budgetReply(result.tripwire) ?? (result.text?.trim() || fallbackReply(result));
   if (!text) return;
 
   for (const chunk of chunkMessage(text)) {

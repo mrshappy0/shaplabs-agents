@@ -2,8 +2,8 @@
 import { Mastra } from '@mastra/core/mastra';
 import { MastraJwtAuth } from '@mastra/auth';
 import { PinoLogger } from '@mastra/loggers';
-import { storage } from './storage';
-import { Observability, DefaultExporter, SensitiveDataFilter } from '@mastra/observability';
+import { startObservabilityPruning, storage } from './storage';
+import { Observability, MastraStorageExporter, SensitiveDataFilter } from '@mastra/observability';
 import { serve } from '@mastra/inngest';
 import { inngest } from './inngest';
 import { createDiscordRouteHandler } from '../server/discord-route';
@@ -77,7 +77,9 @@ export const mastra = new Mastra({
       default: {
         serviceName: 'mastra',
         exporters: [
-          new DefaultExporter(), // Persists traces to storage for Mastra Studio
+          // Traces and cost/token metrics to the observability store (DuckDB):
+          // Studio's traces and Metrics pages, and the chat cost limits.
+          new MastraStorageExporter(),
         ],
         spanOutputProcessors: [
           new SensitiveDataFilter(), // Redacts sensitive data like passwords, tokens, keys
@@ -88,3 +90,4 @@ export const mastra = new Mastra({
 });
 
 startDiscordGateway(mastra);
+startObservabilityPruning();
