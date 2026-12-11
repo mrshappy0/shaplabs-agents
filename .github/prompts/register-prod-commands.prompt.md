@@ -7,7 +7,7 @@ description: 'Register Discord slash commands for the Unraid prod bot (guild-sco
 
 Your task is to register the current slash commands with the **Unraid production Discord bot** using guild-scoped registration (instant propagation).
 
-This is run from the Mac, overriding the local `.env` (which holds dev bot credentials) by passing prod credentials inline.
+This is run from the Mac, passing the bot's credentials inline so they never have to be written to the local `.env`.
 
 ## Step 1 — Collect prod credentials
 
@@ -20,7 +20,7 @@ Ask the user to provide the following values. Tell them exactly where to find ea
 > 2. **`DISCORD_APP_ID`** — your prod application ID
 >    *(Discord Developer Portal → your prod app → General Information → Application ID)*
 >
-> Note: `DISCORD_GUILD_ID` is your Discord server ID — the same for both dev and prod bots — so it's read from your local `.env` automatically.
+> Note: `DISCORD_GUILD_ID` is your Discord server ID, read from your local `.env` automatically.
 >
 > These will ONLY be used to construct the terminal command below and will not be stored anywhere."
 
@@ -30,7 +30,7 @@ Wait for both values before proceeding.
 
 Before running anything, show the user the exact command that will be executed and ask for approval:
 
-> "I'll run this command from the project root. It overrides the local `.env` dev bot token and app ID with your prod values inline — the `.env` file itself is never modified. `DISCORD_GUILD_ID` is the same server for both bots, so it's used from `.env` as-is:
+> "I'll run this command from the project root. It passes your token and app ID inline; the `.env` file itself is never modified. `DISCORD_GUILD_ID` is used from `.env` as-is:
 >
 > ```bash
 > TOKEN=<DISCORD_BOT_TOKEN> APP_ID=<DISCORD_APP_ID> make register-prod-guild

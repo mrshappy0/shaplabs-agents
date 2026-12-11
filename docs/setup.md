@@ -126,15 +126,11 @@ If you ever need to change permissions: regenerate the URL with the new permissi
 Use the Makefile targets — run any time you add or change a command:
 
 ```bash
-# Dev bot — instant, guild-scoped
-# Reads DISCORD_BOT_TOKEN, DISCORD_APP_ID, DISCORD_GUILD_ID from .env
-make register-guild
-
-# Prod bot — instant, guild-scoped (recommended)
-# Pass Unraid credentials inline; DISCORD_GUILD_ID is the same server, read from .env
+# Instant, guild-scoped (recommended)
+# Pass the bot's credentials inline; DISCORD_GUILD_ID (your server) is read from .env
 TOKEN=<unraid-bot-token> APP_ID=<unraid-app-id> make register-prod-guild
 
-# Prod bot — global (~1h propagation, only needed for public bots)
+# Global (~1h propagation, only needed for public bots)
 TOKEN=<unraid-bot-token> APP_ID=<unraid-app-id> make register-global
 ```
 
@@ -142,18 +138,9 @@ TOKEN=<unraid-bot-token> APP_ID=<unraid-app-id> make register-global
 
 Registration is idempotent — safe to re-run after adding or changing commands. Re-run any time you modify `src/scripts/register-discord-commands.ts`.
 
-### Running two bots (dev vs prod)
+### One bot
 
-This project supports two independent Discord apps:
-
-| Bot | Scope | Channel | Command registration |
-|---|---|---|---|
-| Mac dev bot | Guild-scoped (instant) | Dev channel | `make register-guild` |
-| Unraid prod bot | Guild-scoped (instant) | Prod channel | `TOKEN=... APP_ID=... make register-prod-guild` |
-
-`DISCORD_GUILD_ID` is your Discord **server** ID — the same for both bots since they share the same server. Only the bot token and app ID differ between dev and prod.
-
-Each bot only responds to its configured `DISCORD_CHANNEL_ID`, so even if both bots show `/docker-check` in the command picker, only the bot for that channel will act on it.
+There is one Discord app, the prod bot on Unraid. Don't log in with its token from a second process (for example `pnpm dev` with the token in `.env`): both would receive every message and both would answer. Run local dev with `DISCORD_GATEWAY=off`.
 
 ### Interactions arrive over the Gateway
 
@@ -201,14 +188,15 @@ engine, which this single-process setup doesn't use.
 One process runs everything:
 
 ```bash
-# Mastra: agent server, Discord Gateway, scheduler
-pnpm dev
+# Mastra: agent server and scheduler. Discord stays off locally: the prod bot
+# is the only bot, and a second copy logged in with its token would also answer.
+DISCORD_GATEWAY=off pnpm dev
 ```
 
 Once it is up:
-- `/docker-check` in Discord triggers a manual check
-- Typing any message in the channel goes to the agent
-- The daily cron fires automatically at 18:00 UTC
+- Studio at `http://localhost:4111`: chat with the agents, run workflows, see schedules
+- The daily check fires automatically at 18:00 UTC. **Careful:** with the real Unraid API settings in `.env`, that local check really auto-applies safe updates on Tower, alongside the one prod runs. Leave the Unraid settings out of a local `.env` unless you mean to run against Tower.
+- Discord chat, `/docker-check` and buttons are tested against the prod bot after a deploy; the integration tests cover them in CI
 
 ---
 
@@ -381,7 +369,6 @@ All build and release operations are managed via `Makefile`. Run `make help` to 
 |---|---|
 | `make push` | Build multi-platform image (arm64 + amd64) and push to Docker Hub |
 | `make build` | Build locally for the current platform only (dev/testing) |
-| `make register-guild` | Register slash commands guild-scoped — instant (Mac dev bot) |
 | `make register-prod-guild` | Register slash commands guild-scoped — instant (Unraid prod bot) |
 | `make register-global` | Register slash commands globally — ~1h propagation (rarely needed) |
 

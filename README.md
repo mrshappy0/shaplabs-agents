@@ -20,8 +20,9 @@ pnpm install
 cp .env.example .env
 # edit .env — see docs/setup.md for what each var does
 
-# 3. Start Mastra (also runs the scheduler)
-pnpm dev
+# 3. Start Mastra (also runs the scheduler). Keep Discord off locally:
+#    the prod bot is the only bot, and two copies would both answer.
+DISCORD_GATEWAY=off pnpm dev
 ```
 
 Mastra Studio opens at [http://localhost:4111](http://localhost:4111). In production (Docker), Studio is at `/studio` and requires a JWT bearer token — see [docs/setup.md §Studio access](docs/setup.md#studio-access).
@@ -33,13 +34,10 @@ Discord needs no Funnel or open port: the bot connects out to Discord's Gateway.
 Run once (or any time you add or change a command):
 
 ```bash
-# Dev bot — guild-scoped, instant
-make register-guild
-
-# Prod bot (Unraid) — guild-scoped, instant (recommended)
+# Guild-scoped, instant (recommended)
 TOKEN=<unraid-bot-token> APP_ID=<unraid-app-id> make register-prod-guild
 
-# Prod bot (Unraid) — global, ~1h propagation
+# Global, ~1h propagation
 TOKEN=<unraid-bot-token> APP_ID=<unraid-app-id> make register-global
 ```
 
