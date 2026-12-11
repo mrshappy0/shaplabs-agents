@@ -9,7 +9,7 @@
 export interface AgentLimits {
   /** Shown in Discord. */
   label: string;
-  /** Mastra workflow id that handles this agent's wakes (Inngest event `workflow.<id>`). */
+  /** Mastra workflow id that handles this agent's wakes (each wake is a one-off Mastra schedule for it). */
   workflowId: string;
   /** LLM calls allowed per UTC day. Sense-only wakes (no LLM) don't count. */
   llmWakesPerDay: number;

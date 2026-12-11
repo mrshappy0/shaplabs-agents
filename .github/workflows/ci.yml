@@ -71,8 +71,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec mastra build --studio
-      # Boot the built server and check /health, /discord, /inngest and API
-      # auth: catches startup-only config errors the tests can't see.
+      # Boot the built server and check /health, /discord, API auth and the
+      # registered schedules: catches startup-only config errors the tests can't see.
       - name: Boot smoke test
         timeout-minutes: 3
         run: bash scripts/smoke-test.sh

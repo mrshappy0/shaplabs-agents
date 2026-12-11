@@ -19,7 +19,7 @@ exec 2>&1
 REPO="mrshappy0/shaplabs-agents"
 PROJECT_DIR="/boot/config/plugins/compose.manager/projects/mastra-app"
 LOG="/mnt/user/appdata/mastra-app/deploy.log"
-ALLOWED_IMAGES='^(o0atomos0o/mastra-app:latest|inngest/inngest:(latest|v[0-9]+\.[0-9]+\.[0-9]+))$'
+ALLOWED_IMAGES='^o0atomos0o/mastra-app:latest$'
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG"; }
 
@@ -55,6 +55,8 @@ fi
 install -m 600 -o root -g root "$tmp" "$PROJECT_DIR/docker-compose.yml"
 cd "$PROJECT_DIR"
 # Whole stack: only services whose image or config changed are recreated.
+# --remove-orphans also removes containers of services dropped from the
+# compose file (e.g. the old mastra-inngest sidecar).
 docker compose pull
 docker compose up -d --remove-orphans
 docker compose ps
