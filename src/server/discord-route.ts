@@ -1,9 +1,12 @@
 /**
- * Discord Interactions Route Handler  ( /discord )
+ * Discord Interactions Route Handler  ( /discord )  — legacy HTTP transport
  *
- * Registered as a custom Mastra API route. Discord POSTs every slash command
- * and button click here. We verify the Ed25519 signature (required by Discord),
- * then dispatch to the correct handler.
+ * Discord delivers slash commands and button clicks EITHER to an Interactions
+ * Endpoint URL (this route, exposed through Tailscale Funnel) OR, when the
+ * Discord app has no such URL, over the Gateway to Mastra Channels
+ * (discord-channel.ts). Both transports run the same logic in
+ * discord-commands.ts. This route stays until the Interactions Endpoint URL is
+ * cleared in the Discord portal for every bot; see docs/setup.md.
  *
  * Interaction types handled:
  *   1 — PING               (signature verification health check from Discord)
@@ -21,23 +24,18 @@
  */
 
 import type { Mastra } from '@mastra/core/mastra';
-import { getPending, removeContainerFromPending } from '../utils/discord-pending';
-import type { ApplyUpdatesReport } from '../mastra/workflows/docker-apply-updates-workflow';
-import { editInteractionResponse, followupMessage, clearChannelMessages } from '../utils/discord-bot';
-import { isApproverId } from '../utils/discord-approvers';
-import { gatewayThreadId } from './discord-gateway';
-import { Memory } from '@mastra/memory';
-import { storage } from '../mastra/storage';
-import { AGENT_IDS, AGENTS, isAgentId, type AgentId } from '../autonomy/config';
-import { setPaused } from '../autonomy/budget';
-import { readStore } from '../autonomy/state';
-import { refreshPresence, renderStatus } from '../autonomy/presence';
-import { resumeWatches, WATCHDOG } from '../autonomy/watchdog';
-import { resumeMonitor } from '../autonomy/monitor';
-import { MONITOR_IDS } from '../autonomy/config';
-
-// Single Memory instance used only for thread management in this route
-const memory = new Memory({ storage });
+import {
+  DOCKER_CHECK_ACK,
+  EPHEMERAL,
+  NOT_AN_APPROVER,
+  deferredReply,
+  handleAgentsCommand,
+  handleApplyAction,
+  handleClear,
+  isApprover,
+  parseApplyCustomId,
+  runDockerCheck,
+} from './discord-commands';
 
 // ── Ed25519 signature verification ────────────────────────────────────────────
 
@@ -86,8 +84,6 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-// ── Interaction type constants ────────────────────────────────────────────────
-
 const InteractionType = {
   PING: 1,
   APPLICATION_COMMAND: 2,
@@ -100,206 +96,16 @@ const ResponseType = {
   DEFERRED_CHANNEL_MESSAGE: 5,    // ack slash command — reply later via webhook
 } as const;
 
-const EPHEMERAL = 64; // message flag — only visible to the user who triggered
-
-// ── Button handlers (fire-and-forget) ────────────────────────────────────────
-
-/**
- * Containers with an apply running from a button click. Guards against double
- * clicks (and Apply All racing a single button) without consuming the pending
- * approval before we know the outcome.
- */
-const inFlight = new Set<string>();
-
-/**
- * Who may click approval buttons. DISCORD_APPROVER_IDS is a comma-separated
- * list of Discord user ids. Unset means anyone who can see the channel.
- */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function isApprover(interaction: any): boolean {
-  return isApproverId(interaction?.member?.user?.id ?? interaction?.user?.id);
+function interactionUserId(interaction: any): string | undefined {
+  return interaction?.member?.user?.id ?? interaction?.user?.id;
 }
 
-async function safeFollowup(appId: string, token: string, content: string): Promise<void> {
-  // Interaction tokens expire after 15 minutes; a long apply can outlive it.
-  // The apply workflow posts its own report to the channel either way.
-  try {
-    await followupMessage(appId, token, { content, flags: EPHEMERAL });
-  } catch (err) {
-    console.warn('[discord-route] follow-up failed (token likely expired):', err);
-  }
-}
-
-/**
- * Run the apply workflow for approved containers. Pending approvals are only
- * removed for containers that were updated or can't be applied (skipped);
- * failed or still-updating ones keep their button so the user can retry.
- */
-async function applyApproved(
-  mastra: Mastra,
-  appId: string,
-  token: string,
-  runId: string,
-  names: string[],
-): Promise<void> {
-  const busy = names.filter((n) => inFlight.has(n));
-  const todo = names.filter((n) => !inFlight.has(n));
-  if (todo.length === 0) {
-    await editInteractionResponse(appId, token, {
-      content: `⏳ ${busy.map((n) => `**${n}**`).join(', ')} ${busy.length === 1 ? 'is' : 'are'} already being applied.`,
-    });
-    return;
-  }
-
-  for (const n of todo) inFlight.add(n);
-  try {
-    await editInteractionResponse(appId, token, {
-      content:
-        `🔄 Applying ${todo.map((n) => `**${n}**`).join(', ')}... results will be posted in the channel.` +
-        (busy.length ? ` (${busy.join(', ')} already in progress.)` : ''),
-    });
-
-    let report: ApplyUpdatesReport;
-    try {
-      const run = await mastra.getWorkflow('dockerApplyUpdatesWorkflow').createRun();
-      const result = await run.start({
-        inputData: { containers: todo.map((containerName) => ({ containerName })), dryRun: false },
-      });
-      if (result.status !== 'success') throw new Error(`apply workflow ended with status "${result.status}"`);
-      report = (result as { result: ApplyUpdatesReport }).result;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      await safeFollowup(appId, token, `❌ Apply failed: ${msg}. The approval buttons still work.`);
-      return;
-    }
-
-    const done = new Set([
-      ...report.succeeded.map((c) => c.containerName),
-      ...report.skipped.map((c) => c.containerName),
-    ]);
-    for (const n of todo) if (done.has(n)) removeContainerFromPending(runId, n);
-
-    const kept = todo.filter((n) => !done.has(n));
-    if (kept.length > 0) {
-      await safeFollowup(
-        appId,
-        token,
-        `⚠️ ${kept.map((n) => `**${n}**`).join(', ')} did not finish updating. Its approval button still works if you want to retry.`,
-      );
-    }
-  } finally {
-    for (const n of todo) inFlight.delete(n);
-  }
-}
-
-async function handleApplyOne(
-  mastra: Mastra,
-  appId: string,
-  token: string,
-  runId: string,
-  containerName: string,
-): Promise<void> {
-  const pending = getPending(runId);
-  const target = pending?.containers.find((c) => c.containerName === containerName);
-
-  if (!target) {
-    await editInteractionResponse(appId, token, {
-      content:
-        `⚠️ **${containerName}** is not waiting in this approval any more: it was already applied, ` +
-        'a newer check replaced this prompt, or it expired. Run `/docker-check` for a fresh one.',
-    });
-    return;
-  }
-
-  await applyApproved(mastra, appId, token, runId, [target.containerName]);
-}
-
-async function handleApplyAll(
-  mastra: Mastra,
-  appId: string,
-  token: string,
-  runId: string,
-): Promise<void> {
-  const pending = getPending(runId);
-
-  if (!pending || pending.containers.length === 0) {
-    await editInteractionResponse(appId, token, {
-      content:
-        '⚠️ Nothing is waiting in this approval any more: it was already applied, a newer check ' +
-        'replaced it, or it expired. Run `/docker-check` for a fresh one.',
-    });
-    return;
-  }
-
-  await applyApproved(mastra, appId, token, runId, pending.containers.map((c) => c.containerName));
-}
-
-async function handleClear(
-  appId: string,
-  token: string,
-  channelId: string,
-): Promise<void> {
-  try {
-    const deleted = await clearChannelMessages(channelId);
-    await memory.deleteThread(gatewayThreadId(channelId));
-    await editInteractionResponse(appId, token, {
-      content: `🧹 Cleared ${deleted} message${deleted === 1 ? '' : 's'} and reset agent memory.`,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    await editInteractionResponse(appId, token, {
-      content: `❌ Clear failed: ${msg}`,
-    });
-  }
-}
-
-async function handleDockerCheck(
-  mastra: Mastra,
-): Promise<void> {
-  try {
-    // Run the deterministic check workflow directly — the same path the daily
-    // cron uses. "/docker-check" means "run a check now", so there is no reason
-    // to route it through the LLM manager and risk it deciding not to run.
-    // dockerUpdateCycleWorkflow posts its own Discord report when it finishes.
-    const workflow = mastra.getWorkflow('dockerUpdateCycleWorkflow');
-    const run = await workflow.createRun();
-    await run.start({ inputData: { stateFilter: 'all' } });
-  } catch (err) {
-    console.error('[discord-route] docker-check workflow error:', err);
-  }
-}
-
-/**
- * /agents [action] [agent]: status (anyone), pause / resume (approvers only).
- * Answers straight away from the local state file; no LLM.
- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function handleAgentsCommand(interaction: any): Promise<string> {
-  const options: { name: string; value: string }[] = interaction?.data?.options ?? [];
-  const action = options.find((o) => o.name === 'action')?.value ?? 'status';
-  const target = options.find((o) => o.name === 'agent')?.value ?? 'all';
-
-  if (action === 'status') return renderStatus(readStore());
-
-  if (!isApprover(interaction)) return "🚫 You're not on the list of people who can pause or resume agents.";
-  const ids: AgentId[] = target === 'all' ? AGENT_IDS : isAgentId(target) ? [target] : [];
-  if (ids.length === 0) return `Unknown agent \`${target}\`.`;
-
-  const paused = action === 'pause';
-  const notes: string[] = [];
-  for (const id of ids) {
-    setPaused(id, paused);
-    if (!paused && id === WATCHDOG) {
-      const n = await resumeWatches();
-      if (n > 0) notes.push(`re-armed ${n} watch${n === 1 ? '' : 'es'}`);
-    }
-    if (!paused && MONITOR_IDS.includes(id)) await resumeMonitor(id);
-  }
-  refreshPresence();
-  const names = ids.map((id) => AGENTS[id].label).join(', ');
-  return paused
-    ? `⏸ Paused: ${names}. Pending looks are skipped until you resume.`
-    : `▶️ Resumed: ${names}${notes.length ? ` (${notes.join(', ')})` : ''}.`;
+/** Run background work after the response is sent, logging any error. */
+function later(label: string, work: () => Promise<void>): void {
+  setImmediate(() => {
+    work().catch((err) => console.error(`[discord-route] ${label} error:`, err));
+  });
 }
 
 // ── Route factory ─────────────────────────────────────────────────────────────
@@ -318,7 +124,6 @@ export function createDiscordRouteHandler(mastra: Mastra): AnyHandler {
     }
 
     // c is a Hono Context — get the raw Fetch API Request from it
-     
     const req: Request = c.req.raw as Request;
 
     // ── Signature verification ──────────────────────────────────────────────
@@ -341,36 +146,25 @@ export function createDiscordRouteHandler(mastra: Mastra): AnyHandler {
       return new Response('Bad JSON', { status: 400 });
     }
 
-     
-    const { type, data, token } = interaction;
+    const { type, data } = interaction;
+    const token = interaction.token as string;
 
-    // ── PING ────────────────────────────────────────────────────────────────
     if (type === InteractionType.PING) {
       return jsonResponse({ type: ResponseType.PONG });
     }
 
-    // ── /clear ──────────────────────────────────────────────────────────────
-     
     const channelId: string = (interaction.channel_id as string) ?? process.env.DISCORD_CHANNEL_ID ?? '';
 
+    // ── Slash commands ──────────────────────────────────────────────────────
     if (type === InteractionType.APPLICATION_COMMAND && data?.name === 'clear') {
-      setImmediate(() => {
-        handleClear(appId, token as string, channelId).catch(err =>
-          console.error('[discord-route] clear error:', err),
-        );
-      });
-
-      return jsonResponse({
-        type: ResponseType.DEFERRED_CHANNEL_MESSAGE,
-        data: { flags: EPHEMERAL },
-      });
+      later('clear', () => handleClear(deferredReply(appId, token), channelId));
+      return jsonResponse({ type: ResponseType.DEFERRED_CHANNEL_MESSAGE, data: { flags: EPHEMERAL } });
     }
 
-    // ── /agents ─────────────────────────────────────────────────────────────
     if (type === InteractionType.APPLICATION_COMMAND && data?.name === 'agents') {
       let content: string;
       try {
-        content = await handleAgentsCommand(interaction);
+        content = await handleAgentsCommand(data?.options ?? [], interactionUserId(interaction));
       } catch (err) {
         content = `❌ ${err instanceof Error ? err.message : String(err)}`;
       }
@@ -380,65 +174,27 @@ export function createDiscordRouteHandler(mastra: Mastra): AnyHandler {
       });
     }
 
-    // ── /docker-check ───────────────────────────────────────────────────────
     if (type === InteractionType.APPLICATION_COMMAND && data?.name === 'docker-check') {
-      setImmediate(() => {
-        handleDockerCheck(mastra).catch(err =>
-          console.error('[discord-route] docker-check error:', err),
-        );
-      });
-
+      later('docker-check', () => runDockerCheck(mastra));
       return jsonResponse({
         type: ResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-        data: {
-          content: '🔍 Running Docker update check... results will appear in the channel shortly.',
-          flags: EPHEMERAL,
-        },
+        data: { content: DOCKER_CHECK_ACK, flags: EPHEMERAL },
       });
     }
 
     // ── Button clicks ───────────────────────────────────────────────────────
     if (type === InteractionType.MESSAGE_COMPONENT) {
-      const customId: string = (data?.custom_id as string) ?? '';
-
-      if (!isApprover(interaction)) {
+      if (!isApprover(interactionUserId(interaction))) {
         return jsonResponse({
           type: ResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: { content: "🚫 You're not on the list of people who can approve updates.", flags: EPHEMERAL },
+          data: { content: NOT_AN_APPROVER, flags: EPHEMERAL },
         });
       }
 
-      if (customId.startsWith('apply_all:')) {
-        const runId = customId.slice('apply_all:'.length);
-
-        setImmediate(() => {
-          handleApplyAll(mastra, appId, token as string, runId).catch(err =>
-            console.error('[discord-route] apply_all error:', err),
-          );
-        });
-
-        return jsonResponse({
-          type: ResponseType.DEFERRED_CHANNEL_MESSAGE,
-          data: { flags: EPHEMERAL },
-        });
-      }
-
-      if (customId.startsWith('apply_one:')) {
-        const rest = customId.slice('apply_one:'.length);
-        const colonIdx = rest.indexOf(':');
-        const runId = rest.slice(0, colonIdx);
-        const containerName = rest.slice(colonIdx + 1);
-
-        setImmediate(() => {
-          handleApplyOne(mastra, appId, token as string, runId, containerName).catch(err =>
-            console.error('[discord-route] apply_one error:', err),
-          );
-        });
-
-        return jsonResponse({
-          type: ResponseType.DEFERRED_CHANNEL_MESSAGE,
-          data: { flags: EPHEMERAL },
-        });
+      const action = parseApplyCustomId((data?.custom_id as string) ?? '');
+      if (action) {
+        later('apply', () => handleApplyAction(mastra, deferredReply(appId, token), action));
+        return jsonResponse({ type: ResponseType.DEFERRED_CHANNEL_MESSAGE, data: { flags: EPHEMERAL } });
       }
     }
 

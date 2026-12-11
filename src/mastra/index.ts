@@ -5,7 +5,6 @@ import { PinoLogger } from '@mastra/loggers';
 import { startObservabilityPruning, storage } from './storage';
 import { Observability, MastraStorageExporter, SensitiveDataFilter } from '@mastra/observability';
 import { createDiscordRouteHandler } from '../server/discord-route';
-import { startDiscordGateway } from '../server/discord-gateway';
 import { bindWakeSchedules } from '../autonomy/schedule';
 import { createStudioAuth, studioLoginRedirect } from '../server/studio-auth';
 import { dockerUpdateCycleWorkflow } from './workflows/docker-update-cycle-workflow';
@@ -80,6 +79,4 @@ export const mastra = new Mastra({
 
 // Agent wakes are one-off Mastra schedules (src/autonomy/schedule.ts).
 bindWakeSchedules(mastra.schedules);
-
-startDiscordGateway(mastra);
 startObservabilityPruning();

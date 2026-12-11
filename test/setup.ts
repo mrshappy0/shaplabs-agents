@@ -23,6 +23,8 @@ process.env.DISCORD_BOT_TOKEN = 'test-bot-token';
 process.env.DISCORD_APP_ID = 'test-app-id';
 process.env.DISCORD_CHANNEL_ID = 'test-channel';
 process.env.OPENAI_API_KEY = 'sk-test-not-real';
+// No Discord Gateway connection from tests (Mastra Channels would open one).
+process.env.DISCORD_GATEWAY = 'off';
 // Event-driven agents: no real wake schedules or presence posts unless a test opts in.
 process.env.AGENT_STATE_PATH = join(dir, 'agent-state.json');
 process.env.AGENT_RUNS_LOG_PATH = join(dir, 'logs', 'agent-runs.log');

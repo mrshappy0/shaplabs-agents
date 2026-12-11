@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.133",
+    "@chat-adapter/discord": "4.47.0",
     "@mastra/auth": "^1.2.2",
     "@mastra/core": "^1.89.0",
     "@mastra/duckdb": "^1.19.4",

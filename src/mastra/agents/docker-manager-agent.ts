@@ -9,6 +9,7 @@ import {
   stopIgnoringAgentAlerts,
 } from '../tools/agent-chat-tools';
 import { storage } from '../storage';
+import { createDiscordChannels } from '../../server/discord-channel';
 import { chatInputProcessors } from './chat-cost-control';
 import { ownerTimeSignal } from './owner-time';
 
@@ -42,6 +43,9 @@ export const dockerManagerAgent = new Agent({
   // the current turn; when it is exceeded, the oldest 25% of the budget is
   // dropped from context (it stays in storage).
   memory: new Memory({ storage, options: { messageHistory: { maxTokens: 32_000 } } }),
+  // Discord chat, slash commands and buttons arrive through Mastra Channels
+  // (Gateway connection owned by Mastra). See src/server/discord-channel.ts.
+  channels: createDiscordChannels(),
   // The current time in the owner's zone, as a <current-time> signal.
   signals: [ownerTimeSignal()],
   instructions: `

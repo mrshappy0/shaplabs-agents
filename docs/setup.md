@@ -56,8 +56,9 @@ Fill in `.env`. Every variable is described below.
 |---|---|
 | `DISCORD_BOT_TOKEN` | Bot token — see [Discord setup](#2-discord-setup) below. |
 | `DISCORD_APP_ID` | Application ID from the Discord Developer Portal **General Information** page. |
-| `DISCORD_PUBLIC_KEY` | Public Key from **General Information** — used to verify interaction signatures. |
+| `DISCORD_PUBLIC_KEY` | Public Key from **General Information** — used to verify interaction signatures. Required: without it Discord isn't started. |
 | `DISCORD_CHANNEL_ID` | Right-click the target channel in Discord → **Copy Channel ID**. The bot posts here and listens for messages. |
+| `DISCORD_GATEWAY` | Optional. `off` starts Mastra without any Discord connection (tests set this). |
 | `DISCORD_APPROVER_IDS` | Optional but recommended. Comma-separated Discord user ids allowed to click the **Apply** buttons and to `/agents pause` / `resume` (Developer Mode → right-click your name → **Copy User ID**). Unset means anyone who can see the channel can approve updates. |
 
 ### Event-driven agents
@@ -154,9 +155,14 @@ This project supports two independent Discord apps:
 
 Each bot only responds to its configured `DISCORD_CHANNEL_ID`, so even if both bots show `/docker-check` in the command picker, only the bot for that channel will act on it.
 
-### Set the interactions endpoint
+### Interactions: Gateway (recommended) or HTTP endpoint
 
-Once Tailscale Funnel is running (next section), set the **Interactions Endpoint URL** in the Discord Developer Portal:
+Discord delivers slash commands and button clicks to an **Interactions Endpoint URL** if the app has one, otherwise over the Gateway connection Mastra already holds. Both work; the code is the same.
+
+- **Gateway (recommended):** leave **General Information → Interactions Endpoint URL** empty. Nothing needs to be public: no Funnel, no `/discord` exposure. To switch an existing app, clear the field and save, then turn the funnel off (`tailscale funnel --https=8443 --set-path=/discord off` on Unraid).
+- **HTTP endpoint (legacy):** keep the URL pointing at the funnel, as below. Needed only if the Gateway can't be used.
+
+To use the HTTP endpoint, once Tailscale Funnel is running (next section), set the **Interactions Endpoint URL** in the Discord Developer Portal:
 
 - **General Information → Interactions Endpoint URL**: `https://<your-funnel-hostname>/discord`
 
@@ -166,7 +172,7 @@ Discord will send a verification ping — the server must be running for this to
 
 ## 3. Tailscale Funnel
 
-Tailscale Funnel exposes the `/discord` route to the public internet so Discord can POST interaction events (slash commands, button clicks) to it. Nothing else needs to be public: chat uses the outbound Discord Gateway, schedules run inside Mastra, and Studio is for you on your LAN or tailnet.
+Only needed for the HTTP interactions endpoint (see above); with the Gateway, skip this section. Tailscale Funnel exposes the `/discord` route to the public internet so Discord can POST interaction events (slash commands, button clicks) to it. Nothing else needs to be public: chat uses the outbound Discord Gateway, schedules run inside Mastra, and Studio is for you on your LAN or tailnet.
 
 **Funnel only `/discord`, never the whole port.** Funneling `/` would put Studio and `/api` on the internet.
 
@@ -221,7 +227,8 @@ Two processes need to be running:
 # Terminal 1 — Mastra (agent server, Discord gateway WebSocket, scheduler)
 pnpm dev
 
-# Terminal 2 — Tailscale Funnel (for Discord interactions)
+# Terminal 2 — only if your dev app has an Interactions Endpoint URL
+# (with the Gateway, slash commands and buttons need no funnel)
 tailscale funnel --set-path=/discord http://127.0.0.1:4111/discord
 ```
 
@@ -344,7 +351,7 @@ Don't keep secrets in the Compose Manager project directory on the flash drive (
 
 **5. Start the stack** in Compose Manager.
 
-**6. Enable Tailscale Funnel** on the Unraid host (run once; persists across reboots):
+**6. Enable Tailscale Funnel** on the Unraid host, only if you use the HTTP interactions endpoint (run once; persists across reboots). With the Gateway (recommended), skip steps 6 and 7 and leave the Interactions Endpoint URL empty:
 
 ```bash
 # Note: port 443 is occupied by the Unraid WebGUI, so use 8443.
@@ -356,7 +363,7 @@ This gives you a stable public URL like `https://<unraid-hostname>.<tailnet>.ts.
 
 Check it with `tailscale funnel status`: the only line should be `/discord proxy http://127.0.0.1:4111/discord`. If you see a `/` line, remove it with `tailscale funnel --https=8443 --set-path=/ off`.
 
-**7. Set the Discord Interactions Endpoint URL:**
+**7. Set the Discord Interactions Endpoint URL** (HTTP endpoint only):
 
 In the Discord Developer Portal → your Unraid app → **General Information → Interactions Endpoint URL**:
 
