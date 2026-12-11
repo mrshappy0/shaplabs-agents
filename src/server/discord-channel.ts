@@ -33,6 +33,7 @@ import type { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import { toChatLogger } from '@mastra/core/channels';
 import { PinoLogger } from '@mastra/loggers';
+import { budgetReply } from '../mastra/agents/chat-cost-control';
 import type {
   ActionChannelHandler,
   ChannelConfig,
@@ -121,7 +122,8 @@ export async function answerInThread(
     memory: { resource: GATEWAY_RESOURCE_ID, thread: gatewayThreadId(channelId) },
   });
 
-  const reply = result.text?.trim() || fallbackReply(result);
+  // A cost limit stopped the turn: say so instead of "ran out of steps".
+  const reply = budgetReply(result.tripwire) ?? (result.text?.trim() || fallbackReply(result));
   // `raw`: post exactly what the agent wrote; Discord renders the markdown.
   for (const chunk of chunkMessage(reply)) await thread.post({ raw: chunk });
 }

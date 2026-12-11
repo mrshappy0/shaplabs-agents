@@ -21,9 +21,11 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
+    "@ai-sdk/openai": "^4.0.133",
     "@chat-adapter/discord": "4.47.0",
     "@mastra/auth": "^1.2.2",
     "@mastra/core": "^1.89.0",
+    "@mastra/duckdb": "^1.19.4",
     "@mastra/libsql": "^1.34.0",
     "@mastra/loggers": "^1.3.12",
     "@mastra/memory": "^1.44.0",

@@ -2,7 +2,8 @@
 
 Status: **all six agents built** (step 1: watchdog, 2026-12-02; steps 2–4: the five
 monitors, 2026-12-02). See [architecture](architecture.md#flow-6-monitor-agents-event-driven).
-Written 2026-12-02.
+Written 2026-12-02. Chat cost control (Mastra `TokenCostControl` and `ModelSelectionProcessor` on the
+chat agent) added 2026-12-10: see [Chat cost control](#chat-cost-control).
 
 Decisions taken (2026-12-02): $1/day global budget; agents post in the existing
 channel; senses run inside the Mastra container; the watchdog polls the Unraid
@@ -151,6 +152,96 @@ Rules in code:
 - A `/agents` slash command shows budget, spend, next scheduled wake and the reason, plus
   `pause` / `resume`.
 - Kill switch alerts go to Discord immediately.
+
+## Chat cost control
+
+Added 2026-12-10 with Mastra core 1.89. Verified against `@mastra/core` 1.89.0, `@mastra/duckdb`
+1.19.4 and `@ai-sdk/openai` 4.0.133. Code: `src/mastra/agents/chat-cost-control.ts`.
+
+The budgets above covered the event-driven agents, but not the chat agent (`dockerManagerAgent`),
+the most expensive LLM path: gpt-5.2, up to 12 steps per message, each step resending up to 32k
+tokens of history. Nothing capped it. Two Mastra processors now do, as input processors on that
+agent.
+
+### TokenCostControl: two ceilings on chat
+
+| Limit | Scope | Default | What the owner sees |
+|---|---|---|---|
+| Per message | `run` (this trace) | `CHAT_TURN_BUDGET_USD` = $0.50 | The reply says the request was stopped, what it cost, and to ask for one thing at a time |
+| All chat | `resource` `discord`, rolling `24h` | `CHAT_DAILY_BUDGET_USD` = $2 | One heads-up in the channel at 80% (once per UTC day); at the limit every chat message gets a short "budget used" reply saying slash commands, buttons, the daily check and the monitors still work |
+
+`TokenCostControl` reads spend from observability metrics (`getMetricAggregate`), which LibSQL
+doesn't implement: with LibSQL alone it fails open on every step and never trips. So the
+observability domain moved to DuckDB (composite storage in `src/mastra/storage.ts`; LibSQL keeps
+memory, workflows and everything else). An integration test runs an agent with a stub model through
+the real exporter into DuckDB and checks that the second message is blocked
+(`test/integration/chat-cost-limits.test.ts`).
+
+Limits are approximate: metrics are written in batches, so a fast run can go a little past a limit
+before it shows. Cost comes from Mastra's own price table, not ours.
+
+### Why `src/autonomy/budget.ts` stays
+
+`TokenCostControl` doesn't cover what the monitor agents and the watchdog need, so their budget code
+is kept as it is:
+
+- It aborts a run that has already started. Our agents decide *before* calling the model, and when
+  the budget is spent the rules post the alert instead (an alert is never lost to a budget).
+- It has no LLM-wake counts per agent, per-watch caps, UTC-day reset or pause flag, and nothing for
+  `/agents`, the presence message or the self-scheduling budget (`budgetLeft`).
+- Those agents run one step per wake (`maxSteps: 1`), so a per-run ceiling would add nothing.
+
+The two don't overlap: the autonomy budget counts only the monitor/watchdog brains; chat is limited
+only by `TokenCostControl`. (The daily changelog summary, one gpt-5-mini call per check, is under
+neither; it costs well under a cent.)
+
+### ModelSelectionProcessor: gpt-5-mini for plain questions
+
+Most chat is "what's pending?", "what are you ignoring?". Those now run on gpt-5-mini;
+everything else stays on gpt-5.2. A classifier (OpenAI decision model `gpt-6-luna`, ~$0.0001 per
+message) picks the route. Rule we followed: **a turn that can apply updates or change anything must
+not run on the weaker model.** How that's ensured, in layers:
+
+1. **Rules first** (`keepStrongModel()`, plain code). A message that asks for an action (update,
+   apply, ignore, mute, note, restart…), confirms something ("yes", "do it", "go ahead"), uses polite
+   request phrasing ("can you…"), asks for a diagnosis (why, error, logs, failed, safe…), isn't
+   clearly a question, or is long never reaches the classifier. This matters because the classifier
+   only sees the latest message: on its own, "yes" or "sonarr" can't be judged.
+2. **Confident or nothing.** The classifier must put at least 85% on "read-only"; below that, with no
+   probabilities, on refusal, on any error or if it takes over 10 s, the agent keeps gpt-5.2 (Mastra's
+   processor abstains; the 10 s cap is ours, because the routing call runs outside the chat's
+   `modelSettings.timeout`). The chat timeouts in `timeouts.ts` apply whichever model runs.
+   Its instructions say "when in doubt, choose act-or-diagnose".
+3. **No write tools on the cheap route.** A message routed to gpt-5-mini gets only
+   `check-docker-updates` (report-only) and `list-agent-alerts` for every step. Even a wrong route
+   can't apply updates, ignore alerts or edit notes; at worst gpt-5-mini answers a question less
+   well, or says it can't do something the owner then asks for directly.
+4. The decision applies to the whole run (`scope: 'run'`): Mastra measured that routing only the
+   first step saves almost nothing, because later steps carry the context.
+
+`CHAT_MODEL_ROUTING=off` turns routing off. Mastra warns that routing can cost more than it saves
+because provider prompt caches aren't shared between models; here the cheap route is ~7× cheaper
+per token, so that doesn't flip the result.
+
+### Where spend shows up
+
+- Studio → **Metrics**: cost and tokens per model and per agent (needs the DuckDB metrics; it was
+  empty with LibSQL). Traces show each step's model, the classifier call as its own span, and a
+  tripwire span when a limit stops a run.
+- `logs/agent-runs.log`: `chat.route` (model, by rules or classifier, choice, probability or why it
+  abstained) and `chat.budget` (threshold, scope, spent, limit).
+
+### Expected cost, before and after
+
+Assumptions: ~10 chat messages a day, ~60% plain questions; a typical turn is 2 steps with ~23k input
+and ~600 output tokens in total.
+
+| | Before | After |
+|---|---|---|
+| Plain question | ~$0.048 (gpt-5.2) | ~$0.007 (gpt-5-mini) + ~$0.0001 routing |
+| Action or diagnosis | ~$0.05–0.30 | same |
+| Typical day | ~$0.50 | ~$0.24 |
+| Worst case | unbounded (12 steps × 32k tokens ≈ $0.70 per message, any number of messages) | $0.50 per message, $2 per 24 h |
 
 ## Presence for free
 

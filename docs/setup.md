@@ -23,7 +23,7 @@ Fill in `.env`. Every variable is described below.
 
 | Variable | Description |
 |---|---|
-| `OPENAI_API_KEY` | API key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys). The classifier agent uses `gpt-5-mini`; the manager agent uses `gpt-5.2`. |
+| `OPENAI_API_KEY` | API key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys). The classifier agent uses `gpt-5-mini`; the manager agent uses `gpt-5.2`, or `gpt-5-mini` for plain read-only questions. The router that decides this calls OpenAI's decisions endpoint with `gpt-6-luna`; if the key can't use it, every message stays on `gpt-5.2`. |
 | `OWNER_TIME_ZONE` | Optional. Your IANA time zone, default `America/Denver`. The chat (manager) agent is told the current time in this zone (refreshed at most every 15 minutes) through Mastra's `TimeSignalProvider`; it uses it to turn "mute this for a week" into an end time. An invalid name logs a warning and falls back to the default. |
 
 ### Unraid API
@@ -67,6 +67,19 @@ Fill in `.env`. Every variable is described below.
 |---|---|
 | `AGENT_DAILY_BUDGET_USD` | Optional. Spend cap for all event-driven agents together per UTC day, estimated from token usage. Default `1`. When it's reached, agents keep watching with rules only (no LLM) until 00:00 UTC, and one alert is posted. Set the OpenAI project budget above this as a last resort. |
 | `AGENT_STATE_PATH` | Optional. Where budgets, pending wakes and watches are kept. Default: `agent-state.json` next to `discord-pending.json` (prod: `/data/agent-state.json`). |
+
+### Chat cost limits
+
+| Variable | Description |
+|---|---|
+| `CHAT_DAILY_BUDGET_USD` | Optional. What all chat in the Discord channel may cost in any rolling 24 hours. Default `2`. One heads-up is posted at 80%; at the limit the bot answers chat messages with a short "budget used" note until older spend leaves the window. Slash commands, buttons, the daily check and the monitor agents aren't affected. |
+| `CHAT_TURN_BUDGET_USD` | Optional. What one chat message (all its steps) may cost. Default `0.5`. Stops a runaway tool loop. |
+| `CHAT_MODEL_ROUTING` | Optional. `off` keeps every chat message on `gpt-5.2`. |
+| `OBSERVABILITY_DB_PATH` | Optional. DuckDB file for traces and cost metrics. Default: `mastra-observability.duckdb` next to the LibSQL file (prod: `/data/mastra-observability.duckdb`). |
+
+The limits read the cost Mastra estimates from each model call's token usage (its own price table), so
+they're approximate: metrics are written in batches, and a fast run can go slightly past a limit before
+it shows up.
 
 Each monitor agent runs once its variables are set; until then `/agents` shows it as "not set up".
 
@@ -386,7 +399,7 @@ These variables are automatically set by `docker-compose.yml` and override anyth
 
 | Variable | Value in Docker | Description |
 |---|---|---|
-| `DATABASE_URL` | `file:/data/mastra.db` | SQLite path inside the container |
+| `DATABASE_URL` | `file:/data/mastra.db` | SQLite path inside the container; traces and metrics go to `/data/mastra-observability.duckdb` next to it |
 | `DISCORD_PENDING_PATH` | `/data/discord-pending.json` | Pending approval state path |
 
 The `/data` directory inside the container is mounted from `/mnt/user/appdata/mastra` on the host.

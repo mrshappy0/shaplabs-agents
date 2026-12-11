@@ -9,6 +9,9 @@ RUN pnpm install --frozen-lockfile
 
 COPY . .
 RUN npx mastra build --studio
+# DuckDB (traces and cost metrics) is a native module: fail the image build,
+# not the deploy, if its Alpine (musl) binary doesn't load.
+RUN cd .mastra/output && node --input-type=module -e "const { DuckDBStore } = await import('@mastra/duckdb'); const s = new DuckDBStore({ path: ':memory:' }); await s.observability.init(); await s.close();"
 
 # ── Stage 2: Runtime ──────────────────────────────────────────────────────────
 FROM node:22-alpine AS runtime

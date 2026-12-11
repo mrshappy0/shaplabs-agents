@@ -11,6 +11,8 @@ Discord Channel
     │                           Mastra Channels)                  (gpt-5.2, with Memory)
     │                           src/server/discord-channel.ts
     │                                                            Shared thread: discord-{channelId}-chat
+    │                                                            input processors: cost limits (TokenCostControl ×2),
+    │                                                            model router (plain read-only questions → gpt-5-mini)
     │                                                                 │ can run
     │                                                        ┌────────┴────────┐
     │                                                        ▼                 ▼
@@ -62,6 +64,15 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
 1. Mastra Channels holds the Discord Gateway connection (`@chat-adapter/discord`, discord.js) for `dockerManagerAgent` and calls our `onMessage` handler in `discord-channel.ts`
 2. Filters: must be top level in `DISCORD_CHANNEL_ID`, not a bot, not a DM, must have content. DMs and other channels are never answered. Messages sent while the agent is still answering are queued and handed over with the next turn (Chat SDK would drop them by default). An `@mention` of the bot in the channel makes the adapter open a Discord thread; the answer goes there, on the same shared memory thread.
 3. Calls `dockerManagerAgent.generate(message, { memory: { resource, thread }, maxSteps: 12 })` with the author's Discord id in the request context (chat tools that change things check it against `DISCORD_APPROVER_IDS`). We don't use Mastra's default channel handler: it would give the channel a new random memory thread and stays silent when the agent runs out of steps.
+   Before the model runs, the agent's input processors (`src/mastra/agents/chat-cost-control.ts`) apply:
+   - **Cost limits** (Mastra `TokenCostControl`, checked before every step): at most
+     `CHAT_TURN_BUDGET_USD` (default $0.50) per message and `CHAT_DAILY_BUDGET_USD` (default $2) for
+     all chat in any rolling 24 hours, read from the cost Mastra records for each model call. At 80%
+     of the daily limit one heads-up is posted; at a limit the agent stops and replies with what
+     happened and what still works.
+   - **Model routing** (Mastra `ModelSelectionProcessor`): plain read-only questions ("what's
+     pending?") run on gpt-5-mini with only the read-only tools; everything else stays on gpt-5.2.
+     See [Chat cost control](design-event-driven-agents.md#chat-cost-control) for the safety rules.
 4. Memory loads the last 20 messages from the shared thread (the conversation, not cron or slash-command results)
 5. The agent has two tools (`src/mastra/tools/docker-chat-tools.ts`):
    - `check-docker-updates`: runs the check workflow **report-only** (`autoApply: false`, `notify: 'never'`). Nothing is applied or posted; the agent summarises.
@@ -225,6 +236,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>`. `/discord` is a custom route outside `/api` (Mastra reserves `/api/*` for its built-in routes) and skips JWT: Discord requests are signature-verified. Studio is served at `/studio` (the page is static; its API calls still need the token). |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
+| Chat on the cheap model | A message routed to gpt-5-mini only gets `check-docker-updates` and `list-agent-alerts`; it can't apply updates or change alerts and notes, whatever the model decides |
 | Mastra channel webhook | Mastra registers `POST /api/agents/dockerManagerAgent/channels/discord/webhook` without auth; it would accept forged "forwarded Gateway events" from anyone holding the bot token. We don't use it, so `hardenDiscordAdapter` makes it answer 404 (user middleware can't block it) |
 | Gateway login loop | A bad or revoked bot token ends every Gateway session at once; `hardenDiscordAdapter` backs off 5 s → 15 min instead of Mastra's immediate retry |
 | Discord pending state | `discord-pending.json` stored locally; entries expire after 24h; `runId` is a timestamp-based opaque ID |
@@ -238,6 +250,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/server/discord-commands.ts` | What slash commands and approval buttons do, shared by both transports |
 | `src/server/discord-route.ts` | Legacy HTTP interactions route (`/discord`), used while an Interactions Endpoint URL is set |
 | `src/mastra/agents/docker-manager-agent.ts` | Primary agent: orchestrates workflows, talks to user, holds memory |
+| `src/mastra/agents/chat-cost-control.ts` | Chat agent's input processors: cost limits (TokenCostControl) and model routing (ModelSelectionProcessor) |
 | `src/mastra/agents/docker-classifier-agent.ts` | Changelog summariser: no tools; summaries and concerns only |
 | `src/utils/update-rules.ts` | Rule-based safe / reviewFirst / skip classification and version normalisation |
 | `src/mastra/workflows/docker-update-cycle-workflow.ts` | Check workflow (deterministic steps; LLM only summarises changelogs) |
@@ -253,7 +266,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/utils/discord-tools.ts` | Discord embed builders for update and apply reports |
 | `src/utils/discord-bot.ts` | Discord REST API helpers (postMessage, editMessage, buttons) |
 | `src/utils/discord-pending.ts` | Read/write/expire pending approval state |
-| `src/mastra/storage.ts` | LibSQL (SQLite) storage — memory threads, traces, workflow state, schedules |
+| `src/mastra/storage.ts` | Composite storage: LibSQL (SQLite) for memory threads, workflow state and schedules, DuckDB for traces and cost/token metrics (30-day retention) |
 | `src/scripts/register-discord-commands.ts` | One-shot slash command registration script |
 
 ## Technology choices
@@ -262,7 +275,8 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 |---|---|
 | **Mastra** | Agent framework: handles LLM calls, Memory, tool routing, observability, workflow orchestration |
 | **Mastra schedules** | Built-in cron and one-off scheduling, stored in the same LibSQL database; no extra service to run |
-| **LibSQL / SQLite** | Zero-config local storage for Memory and traces — file on disk, no separate DB process |
+| **LibSQL / SQLite** | Zero-config local storage for Memory, workflow state and schedules — file on disk, no separate DB process |
+| **DuckDB** | Embedded store for traces and metrics (`mastra-observability.duckdb` next to `mastra.db`). LibSQL keeps traces but can't answer metric queries, which the chat cost limits and Studio's Metrics page need. Mastra calls DuckDB a development store; its concerns (ephemeral disks, high volume) don't apply to one process with a persistent `/data` volume |
 | **Discord Bot API + Gateway** | Bot token enables both slash commands (via HTTP interactions) and reading messages (via WebSocket Gateway) |
 | **Tailscale Funnel** | Exposes the local server to Discord's webhook delivery without a cloud host or open firewall port |
 | **Node.js built-in WebSocket** | Discord Gateway connection — no extra dependency needed on Node 22+ |

@@ -10,6 +10,7 @@ import {
 } from '../tools/agent-chat-tools';
 import { storage } from '../storage';
 import { createDiscordChannels } from '../../server/discord-channel';
+import { chatInputProcessors } from './chat-cost-control';
 import { ownerTimeSignal } from './owner-time';
 
 /**
@@ -34,6 +35,9 @@ export const dockerManagerAgent = new Agent({
     addAgentHomeNote,
     removeAgentHomeNote,
   },
+  // Spending limits and model routing: plain read-only questions run on
+  // gpt-5-mini with read-only tools, everything else on gpt-5.2. See chat-cost-control.ts.
+  inputProcessors: chatInputProcessors(),
   // History is bounded by tokens, not message count: one update report can be
   // bigger than twenty chat lines. The budget covers instructions + history +
   // the current turn; when it is exceeded, the oldest 25% of the budget is
