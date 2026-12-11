@@ -36,7 +36,7 @@ One process runs everything:
 pnpm dev
 ```
 
-Discord needs nothing public: the Gateway is an outbound connection. The Discord app must have **no Interactions Endpoint URL** (see docs/setup.md), or Discord sends slash commands and button clicks to that URL instead.
+Run local dev with `DISCORD_GATEWAY=off` (Studio, workflows and schedules only): there is one Discord bot, the prod one, and a second process logged in with its token would answer in the channel too. Discord needs nothing public: the Gateway is an outbound connection. The Discord app must have **no Interactions Endpoint URL** (see docs/setup.md), or Discord sends slash commands and button clicks to that URL instead.
 
 Mastra Studio: [http://localhost:4111](http://localhost:4111)
 Schedules: Studio → Workflows → Schedules ([http://localhost:4111/workflows/schedules](http://localhost:4111/workflows/schedules))
@@ -44,16 +44,13 @@ Schedules: Studio → Workflows → Schedules ([http://localhost:4111/workflows/
 ### Register Discord slash commands
 
 ```bash
-# Dev bot — guild-scoped, instant (reads from .env)
-make register-guild
-
-# Prod bot — guild-scoped, instant (recommended)
+# Guild-scoped, instant (recommended)
 TOKEN=<unraid-bot-token> APP_ID=<unraid-app-id> make register-prod-guild
 ```
 
 Or use the GitHub Copilot prompt for prod: Command Palette → `Chat: Run Prompt` → **Register Prod Discord Slash Commands** — it asks for credentials, shows the exact command, and waits for approval.
 
-Re-run whenever you add or change a slash command in `src/scripts/register-discord-commands.ts`. `DISCORD_GUILD_ID` is always read from `.env` — it's the same server for both bots.
+Re-run whenever you add or change a slash command in `src/scripts/register-discord-commands.ts`. `DISCORD_GUILD_ID` is read from `.env`.
 
 ### Checks (run before opening a PR)
 
