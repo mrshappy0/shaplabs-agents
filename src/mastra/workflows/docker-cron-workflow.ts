@@ -1,8 +1,5 @@
 import { z } from 'zod';
-import { init, createStep } from '@mastra/inngest';
-import { inngest } from '../inngest';
-
-const { createWorkflow } = init(inngest);
+import { createWorkflow, createStep } from '@mastra/core/workflows';
 
 // The daily cron invokes the deterministic check workflow DIRECTLY rather than
 // routing through the LLM manager agent.
@@ -39,15 +36,25 @@ const runDailyCheckStep = createStep({
   },
 });
 
+/**
+ * Every day at 18:00 UTC (12:00 MDT / 11:00 MST), on Mastra's built-in
+ * scheduler. The schedule row lives in our LibSQL database (`wf_docker-cron-workflow`)
+ * and is claimed with a compare-and-swap, so one tick runs once. A tick missed
+ * while the container is down (deploy, restart) fires once on the first
+ * scheduler tick after boot; several missed days still fire only once.
+ * UTC is explicit so the time doesn't depend on the container's TZ.
+ */
+export const DAILY_CHECK_SCHEDULE = {
+  cron: '0 18 * * *',
+  timezone: 'UTC',
+  inputData: {},
+} as const;
+
 export const dockerCronWorkflow = createWorkflow({
   id: 'docker-cron-workflow',
   inputSchema: z.object({}),
   outputSchema: z.object({ headline: z.string() }),
-  // Run every day at 12:00 PM MDT / 11:00 AM MST (18:00 UTC)
-  cron: '0 18 * * *',
-  // Temporary: run every 10 minutes for debugging
-  // cron: '*/10 * * * *',
-  inputData: {},
+  schedule: DAILY_CHECK_SCHEDULE,
 })
   .then(runDailyCheckStep)
   .commit();

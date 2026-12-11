@@ -404,7 +404,7 @@ async function brainOrAlert(watch: Watch, problems: string[], think: Think, now:
 
 // ── Heartbeat and resume ──────────────────────────────────────────────────────
 
-/** Overdue by more than this → the wake was lost (send failed, Inngest restart); re-arm it. */
+/** Overdue by more than this → the wake was lost (schedule failed, or a run dropped by a restart); re-arm it. */
 const LOST_WAKE_MS = 15 * 60_000;
 
 /** Runs every 30 min from cron: close expired watches, re-arm lost wakes. No LLM. */

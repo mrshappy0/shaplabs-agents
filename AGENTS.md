@@ -12,7 +12,7 @@ See [Mastra Skills section](#mastra-skills) for loading instructions.
 
 This is a **Mastra** homelab automation project written in TypeScript. It manages Docker container updates on an Unraid server and communicates through a dedicated Discord channel.
 
-**Stack:** Mastra · Inngest (cron) · LibSQL/SQLite (storage) · DuckDB (traces and cost metrics) · Discord Bot API + Gateway · Tailscale Funnel · OpenAI (gpt-5.2 / gpt-5-mini)
+**Stack:** Mastra (incl. built-in schedules) · LibSQL/SQLite (storage) · DuckDB (traces and cost metrics) · Discord Bot API + Gateway · Tailscale Funnel · OpenAI (gpt-5.2 / gpt-5-mini)
 
 See [docs/architecture.md](docs/architecture.md) for how the pieces connect.
 See [docs/setup.md](docs/setup.md) for environment variables and service configuration.
@@ -29,21 +29,18 @@ pnpm install
 
 ### Development
 
-Three processes must run simultaneously:
+Two processes must run simultaneously:
 
 ```bash
-# Terminal 1 — Inngest dev server (cron + workflow runner)
-npx inngest-cli@latest dev -u http://localhost:4111/inngest
-
-# Terminal 2 — Mastra (agent server + Discord Gateway WebSocket)
+# Terminal 1 — Mastra (agent server + Discord Gateway WebSocket + scheduler)
 pnpm dev
 
-# Terminal 3 — Tailscale Funnel (exposes /discord to Discord's servers)
+# Terminal 2 — Tailscale Funnel (exposes /discord to Discord's servers)
 tailscale funnel --set-path=/discord http://127.0.0.1:4111/discord
 ```
 
 Mastra Studio: [http://localhost:4111](http://localhost:4111)
-Inngest UI: [http://localhost:8288](http://localhost:8288)
+Schedules: Studio → Workflows → Schedules ([http://localhost:4111/workflows/schedules](http://localhost:4111/workflows/schedules))
 
 ### Register Discord slash commands
 
@@ -108,13 +105,12 @@ Top-level files define how your Mastra project is configured, built, and connect
 |---|---|
 | `src/mastra/index.ts` | Mastra instance, server config, auth, custom routes, Discord gateway startup |
 | `src/server/discord-gateway.ts` | Discord WebSocket Gateway — listens for messages, routes to agent |
-| `src/mastra/storage.ts` | Composite storage: LibSQL (SQLite) for memory and workflows, DuckDB for observability (traces, cost metrics) |
+| `src/mastra/storage.ts` | Composite storage: LibSQL (SQLite) for memory, workflows and schedules, DuckDB for observability (traces, cost metrics) |
 | `src/mastra/agents/` | `docker-manager-agent` (orchestrator, has Memory; cost limits and model routing in `chat-cost-control.ts`), `docker-classifier-agent` (LLM-only, no tools), `watchdog-agent` (post-update watchdog brain, no tools), `monitor-agent` (shared brain of the monitor agents, no tools) |
-| `src/mastra/workflows/` | `docker-update-cycle-workflow` (check), `docker-apply-updates-workflow` (apply), `docker-cron-workflow` (Inngest cron) |
+| `src/mastra/workflows/` | `docker-update-cycle-workflow` (check), `docker-apply-updates-workflow` (apply), `docker-cron-workflow` (daily Mastra schedule) |
 | `src/mastra/tools/` | Docker/Unraid/GitHub tool definitions |
 | `src/utils/` | Discord embed builders, Discord REST helpers, pending approval state |
 | `src/server/discord-route.ts` | Hono route: verifies Discord Ed25519 signatures, handles slash commands and button clicks |
-| `src/mastra/inngest/index.ts` | Inngest client |
 | `src/autonomy/` | Event-driven agents ("cheap senses, expensive brain"): budgets, self-scheduling, presence message, post-update watchdog, the generic monitor runner and the monitor agents (`monitors/`). See `docs/design-event-driven-agents.md` |
 | `src/scripts/register-discord-commands.ts` | One-shot Discord slash command registration |
 | `docs/setup.md` | Full setup guide |
@@ -124,6 +120,7 @@ Top-level files define how your Mastra project is configured, built, and connect
 
 - **Shared memory thread**: all triggers (chat, `/docker-check`, cron) use `resource: 'discord'` + `thread: 'discord-{channelId}-chat'` so the agent has continuous context across all entry points
 - **Always verify Mastra APIs** against embedded docs (`node_modules/@mastra/*/dist/`) — APIs change frequently
+- **Scheduling** is Mastra's built-in scheduler: recurring runs are the `schedule` field on a workflow (always with `timezone: 'UTC'`); agent wakes are one-off `mastra.schedules` rows (`src/autonomy/schedule.ts`). Never set `MASTRA_WORKERS` (it switches scheduled workflows to the evented engine). See docs/architecture.md → "How the schedules work"
 - **`pnpm`** is the package manager (not `npm`)
 - **`.env`** is never committed — copy `.env.example` and fill it in
 - **`mastra.db`**, **`mastra-observability.duckdb`** and **`discord-pending.json`** are local runtime files at the project root — gitignored, safe to delete to reset state

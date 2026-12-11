@@ -79,6 +79,12 @@ summarises) — extended to *when* agents run, not just *what* they decide.
 
 ## What the stack already gives us (verified against installed packages)
 
+> **Update 2026-12:** Inngest has been removed. Wakes are now one-off Mastra
+> schedules (`runAt`) and the heartbeats are declared `schedule` crons on the
+> workflows; flow control is an in-process gate (`src/autonomy/flow-gate.ts`).
+> See [architecture: how the schedules work](architecture.md#how-the-schedules-work).
+> The Inngest notes below are kept as the original design record.
+
 Checked in `@mastra/inngest@1.8.3` and `inngest@4.x`:
 
 | Need | Available | Where |
