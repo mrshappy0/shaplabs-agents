@@ -29,6 +29,14 @@ services:
       # Fix Common Problems' last scan (errors.json), read only, so the Tower
       # sentinel can say what the warnings are instead of "go look".
       - /tmp/fix.common.problems:/host/fix-common-problems:ro
+    # `default` is the project's own network (the one it had implicitly).
+    # `homedata` is the external network of the HomeData stack (repo
+    # shaplabs-homedata): TimescaleDB, read-only as role mastra_ro, and the
+    # learner API. It is internal to Tower; nothing on it is published here.
+    # Local runs need it to exist once: docker network create homedata
+    networks:
+      - default
+      - homedata
     restart: unless-stopped
     labels:
       net.unraid.docker.icon: "/boot/config/plugins/compose.manager/projects/mastra-app/mastra.png"
@@ -41,3 +49,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+
+networks:
+  homedata:
+    external: true

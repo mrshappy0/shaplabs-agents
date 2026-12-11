@@ -88,6 +88,21 @@ export interface AgentStore {
   ignores?: Ignore[];
   /** Notes about the home the owner gave the agents (see ignores.ts). */
   homeNotes?: HomeNote[];
+  /** Learned schedules (src/learned/), by use case id: last nightly run, today's plan, last score. */
+  learned?: Record<string, LearnedRunState>;
+}
+
+export interface LearnedRunState {
+  mode: string;
+  lastRunAt?: string;
+  lastOutcome?: string;
+  /** Set when the use case's env vars are missing. */
+  notConfigured?: string;
+  /** Today's plan as written to the calendar (local date, ISO windows). */
+  plan?: { date: string; model: string; windows: Array<{ start: string; end: string; probability?: number }> };
+  lastScore?: { date: string; hits: number; misses: number; wastedWindows: number; draws: number; hitRate: number | null };
+  /** A mismatch between the mode and HA (e.g. the live automation is on in shadow mode). */
+  warning?: string;
 }
 
 export function agentStatePath(): string {

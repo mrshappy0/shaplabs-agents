@@ -87,7 +87,9 @@ describe('dockerManagerAgent wiring', () => {
       'applyDockerUpdates',
       'checkDockerUpdates',
       'ignoreAgentAlerts',
+      'learnedScheduleStatus',
       'listAgentAlerts',
+      'queryHomeData',
       'removeAgentHomeNote',
       'stopIgnoringAgentAlerts',
     ]);
