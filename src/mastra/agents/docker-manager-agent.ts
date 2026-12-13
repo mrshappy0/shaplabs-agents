@@ -8,6 +8,7 @@ import {
   removeAgentHomeNote,
   stopIgnoringAgentAlerts,
 } from '../tools/agent-chat-tools';
+import { learnedScheduleStatus, queryHomeData } from '../tools/home-data-tools';
 import { storage } from '../storage';
 import { createDiscordChannels } from '../../server/discord-channel';
 import { chatInputProcessors } from './chat-cost-control';
@@ -34,6 +35,8 @@ export const dockerManagerAgent = new Agent({
     stopIgnoringAgentAlerts,
     addAgentHomeNote,
     removeAgentHomeNote,
+    queryHomeData,
+    learnedScheduleStatus,
   },
   // Spending limits and model routing: plain read-only questions run on
   // gpt-5-mini with read-only tools, everything else on gpt-5.2. See chat-cost-control.ts.
@@ -113,6 +116,19 @@ list-agent-alerts to see what they currently report, with exact ids.
   the owner also wants the alert gone, add an ignore as well.
 - Say exactly what you changed, with the pattern and its id. If a tool says
   the person isn't allowed, say so; don't retry another way.
+
+## Home data and learned schedules
+The home's Home Assistant history is archived for years (HomeData). For
+questions about the past ("how did our hot water use change since summer?",
+"when do we usually shower on weekends?") call query-home-data with one
+read-only SELECT. Look at the columns of the features views first, aggregate
+in SQL, and say which period and view the numbers come from. Don't invent
+numbers; if a query fails, fix it once or say what failed.
+Learned schedules (first one: hot water preheat for the Navien
+recirculation) are planned every night from that data and written to a Home
+Assistant calendar. learned-schedule-status shows the mode, today's windows
+and yesterday's score. In shadow mode nothing is pressed; switching to live
+mode is the owner's change in Home Assistant and the env, not yours.
 
 ## Tone
 Concise, bullet lists. Show versions as current → latest. Don't downplay

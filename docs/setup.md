@@ -90,6 +90,24 @@ Each monitor agent runs once its variables are set; until then `/agents` shows i
 | Network watcher | `UNIFI_URL` (the console, e.g. `https://192.168.1.1`), `UNIFI_API_KEY` (UniFi Network → Settings → Control Plane → Integrations), optional `UNIFI_SITE`, and `UNIFI_VERIFY_TLS=false` if the console uses its self-signed certificate. |
 | Home Assistant experiment | `HOME_ASSISTANT_ACCESS_TOKEN` (already set) and `HOME_ASSISTANT_URL`, which defaults to the origin of `HOME_ASSISTANT_MCP_URL`. |
 
+### Learned schedules (Home Assistant from learned usage)
+
+See [architecture → Flow 7](architecture.md#flow-7-learned-schedules-home-assistant-from-learned-usage). Each use case runs once these are set; until then `/agents` shows it as "not set up".
+
+| Variable | Description |
+|---|---|
+| `HA_AUTOMATION_TOKEN` | Long-lived token of a dedicated **non-admin** HA user (e.g. `mastra-automation`): HA → Settings → People → add user, *Administrator* off; sign in as it → Profile → Security → Long-lived access tokens. Not the experiment's token. |
+| `HA_AUTOMATION_URL` | Optional; defaults to `HOME_ASSISTANT_URL`. |
+| `LEARNER_URL`, `LEARNER_TOKEN` | The HomeData learner on the `homedata` network, e.g. `http://homedata-learner:8080`; the token only if the learner requires one. |
+| `HOMEDATA_PG_URL` | `postgres://mastra_ro:<password>@homedata-timescaledb:5432/homedata`. The role is created by shaplabs-homedata (group `homedata_read`, read only). |
+| `LEARNED_RECIRC_MODE` | `shadow` (default), `live` or `off`. |
+
+In Home Assistant, per use case:
+1. A **Local Calendar** with the use case's entity id (recirculation: `calendar.recirc_preheat`).
+2. For live mode only, an automation that acts on it (recirculation: `automation.recirc_preheat_from_calendar`, while an event of `calendar.recirc_preheat` is on: press `button.navien_hot_button` at its start and again every ~15 min until it ends, since a window means "keep the pipes hot from start to end"). The learner's database role `mastra_ro` and its password come from shaplabs-homedata's one-time SQL (`docs/one-time/2026-12-12-learner-and-mastra-roles.sql`); the password ends up in `/mnt/user/appdata/HomeData/secrets/mastra_ro_password` on Tower. Keep it **off** in shadow mode: the nightly run reports it if it's on.
+
+The container joins the external `homedata` Docker network (docker-compose.yml); it must exist before a deploy (it does on Tower, created by the HomeData stack).
+
 ### Mastra
 
 | Variable | Description |

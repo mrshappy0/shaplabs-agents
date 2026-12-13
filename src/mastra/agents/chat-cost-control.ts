@@ -54,10 +54,19 @@ export const ROUTER_DECISION_MODEL = 'gpt-6-luna';
 export const ROUTER_MIN_PROBABILITY = 0.65;
 
 /**
- * The only tools a turn on the cheap model may call: both only read. The
+ * The only tools a turn on the cheap model may call: all only read. The
  * names are the agent's tool keys plus the tool ids, so either form matches.
  */
-export const READ_ONLY_CHAT_TOOLS = ['checkDockerUpdates', 'check-docker-updates', 'listAgentAlerts', 'list-agent-alerts'];
+export const READ_ONLY_CHAT_TOOLS = [
+  'checkDockerUpdates',
+  'check-docker-updates',
+  'listAgentAlerts',
+  'list-agent-alerts',
+  'queryHomeData',
+  'query-home-data',
+  'learnedScheduleStatus',
+  'learned-schedule-status',
+];
 
 function envNumber(name: string, fallback: number): number {
   const raw = process.env[name];

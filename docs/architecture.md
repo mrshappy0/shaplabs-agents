@@ -121,6 +121,8 @@ every 10 seconds, or sooner when the next fire is due.
 | Watchdog heartbeat | `wf_post-update-watchdog-workflow` | every 30 min |
 | Monitor heartbeat | `wf_monitor-agents-workflow` | every 30 min |
 | Agent wakes | `schedule_wake-<key>` | one-off (`runAt`), one row per key |
+| Learned schedules, nightly | `learned-nightly` | `0 10 * * *` UTC (03:00 MST / 04:00 MDT) |
+| Learned schedules, weekly report | `learned-weekly` | `0 16 * * 0` UTC (Sunday 09:00 MST / 10:00 MDT) |
 
 - **Declared in code.** The three recurring ones are the `schedule` field on
   their workflows. At boot Mastra creates or updates their rows; an unchanged
@@ -202,6 +204,66 @@ brain see them; notes go into every brain prompt. Only `DISCORD_APPROVER_IDS`
 can change them (the gateway passes the author's id in the request context).
 Stored in `agent-state.json`; the presence message shows how many are active.
 
+### Flow 7: Learned schedules (Home Assistant from learned usage)
+
+Home Assistant automations planned from patterns learned in the HomeData
+archive (repo `shaplabs-homedata`: TimescaleDB with years of HA history, and a
+Python learner). Code in `src/learned/`; the first use case is the Navien
+recirculation preheat (`src/learned/use-cases/navien-recirc.ts`).
+
+```
+HA ──Scribe──▶ TimescaleDB ──▶ learner (Python, homedata network)
+                                   │ windows for today          ▲ plan / score
+                                   ▼                            │
+learned-schedules-workflow (nightly) ─ window rules ─▶ HA calendar (one per use case)
+                                                         │ live mode only
+                                                         ▼
+                                     HA automation on that calendar ──▶ e.g. button.navien_hot_button
+```
+
+Nightly, for each use case on its own:
+1. Ask the learner to score yesterday's plan against what happened. It counts
+   cold-start draws (20+ min after the previous one, so the pipes were cold):
+   inside a window or up to 5 min after = hit, otherwise miss; a window with
+   no draw at all = wasted; plus recirculation/burner minutes and gas, and
+   what a "nobody home" rule would have changed (measured, never applied).
+   The learner stores the scores. Contract: shaplabs-homedata `docs/learner-api.md`.
+2. Ask the predictor for today's windows (the learner, by default; a use case
+   can plug in another `Predictor`), and apply the use case's window rules:
+   probability floor, lead time, min/max length, merge gap, max per day. The
+   learner's windows already include its lead, so for recirculation the rules
+   are only a safety net. A window means "keep the pipes hot from start to end".
+3. Replace today's events on the use case's calendar. Only events with the
+   `[learned:<id>]` marker are deleted; anything a person added stays.
+4. Save the plan to the learner, so the next night scores exactly what was written.
+5. Check the use case's live automation agrees with its mode (on in shadow
+   mode, or off in live mode, is posted once).
+
+It posts only on a failure or a mode mismatch. Sunday's weekly job posts the
+scorecard (hit rate vs the week before, misses, wasted windows, minutes and
+gas). `/agents` and the presence message show each use case's mode, today's
+windows and yesterday's score.
+
+**Modes** (env, per use case, e.g. `LEARNED_RECIRC_MODE`): `shadow` (default)
+writes the calendar only; `live` means an HA automation triggered by that
+calendar acts. That automation lives in HA and is turned on by the owner;
+Mastra never presses anything. `off` skips the use case. Triggers come only
+from learned usage: presence is at most a model input, never a trigger.
+
+**Adding a use case:** a definition next to `navien-recirc.ts` (calendar,
+event title, rules, mode env var, HA policy, live automation) listed in
+`src/learned/use-cases/index.ts`, plus a learner use case of the same id.
+
+**Home Assistant access** (`src/integrations/home-assistant/`): a dedicated
+non-admin HA user (`HA_AUTOMATION_TOKEN`). HA has no per-entity permissions,
+so each use case's `HaPolicy` is the boundary: it may write only its own
+calendar(s) and call only the services it lists (recirculation lists none).
+Reads (states, history, calendar events) are open.
+
+**Chat** (`src/mastra/tools/home-data-tools.ts`): `query-home-data` runs one
+read-only SELECT over the archive (see Security), `learned-schedule-status`
+shows the schedules. Both are on the cheap model's read-only tool list.
+
 ## Memory and conversation continuity
 
 The **gateway chat** path (Flow 1) is the only one that uses the LLM manager
@@ -234,9 +296,11 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>`. Studio is served at `/studio` (the page is static; its API calls still need the token). |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
-| Chat on the cheap model | A message routed to gpt-5-mini only gets `check-docker-updates` and `list-agent-alerts`; it can't apply updates or change alerts and notes, whatever the model decides |
+| Chat on the cheap model | A message routed to gpt-5-mini only gets the read-only tools (`check-docker-updates`, `list-agent-alerts`, `query-home-data`, `learned-schedule-status`); it can't apply updates or change alerts and notes, whatever the model decides |
 | Mastra channel webhook | Mastra registers `POST /api/agents/dockerManagerAgent/channels/discord/webhook` without auth; it would accept forged "forwarded Gateway events" from anyone holding the bot token. We don't use it, so `hardenDiscordAdapter` makes it answer 404 (user middleware can't block it) |
 | Gateway login loop | A bad or revoked bot token ends every Gateway session at once; `hardenDiscordAdapter` backs off 5 s → 15 min instead of Mastra's immediate retry |
+| HomeData SQL from chat | The model writes the SQL, so it's untrusted. Layers: role `mastra_ro` (group `homedata_read`, SELECT only, `statement_timeout` and `default_transaction_read_only` on the role); every query in a `READ ONLY` transaction with its own 10 s timeout, always rolled back; a text check (one SELECT/WITH, no comments, no data-modifying CTEs, no `INTO`/`FOR UPDATE`, no file/sleep/settings functions); at most 200 rows and 20 000 characters back to the model |
+| Home Assistant writes | Own non-admin HA user and token (`HA_AUTOMATION_TOKEN`), separate from the experiment's. Each use case may write only its own calendar and listed services; no "call any service". Nothing acts in HA unless the owner enables the use case's live automation |
 | Discord pending state | `discord-pending.json` stored locally; entries expire after 24h; `runId` is a timestamp-based opaque ID |
 
 ## Key files
@@ -259,6 +323,10 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/mastra/agents/monitor-agent.ts` | Shared monitor brain: gpt-5-mini, no tools, alert or let go |
 | `src/autonomy/monitor.ts`, `src/autonomy/monitors/` | Generic monitor runner; one file per monitor agent |
 | `src/autonomy/` | Event-driven agent plumbing: limits (`config.ts`), budgets and spend log (`budget.ts`), self-scheduling as one-off Mastra schedules (`schedule.ts`), flow gate (`flow-gate.ts`), presence message (`presence.ts`), the watchdog (`watchdog.ts`) |
+| `src/learned/` | Learned schedules: runner (nightly, weekly), window rules, calendar writer, status, use cases (`use-cases/`) |
+| `src/integrations/home-assistant/` | HA client with per-use-case write policy; one-shot websocket for calendar deletes |
+| `src/integrations/homedata/` | Read-only SQL over the HomeData archive, and the learner API client |
+| `src/mastra/workflows/learned-schedules-workflow.ts` | Nightly and weekly schedules for the learned schedules |
 | `src/mastra/tools/docker-tools.ts` | All Unraid/registry/GitHub tool definitions |
 | `src/utils/discord-tools.ts` | Discord embed builders for update and apply reports |
 | `src/utils/discord-bot.ts` | Discord REST API helpers (postMessage, editMessage, buttons) |
