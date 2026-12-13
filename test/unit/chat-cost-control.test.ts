@@ -158,13 +158,13 @@ describe('chatModelRouter with Mastra ModelSelectionProcessor', () => {
     return router.processInputStep(stepArgs(state));
   }
 
-  it('routes a confident read-only question to gpt-5-mini with read-only tools', async () => {
+  it('routes a confident read-only question to the cheap model with read-only tools', async () => {
     const model = decisionModel(() => ({ type: 'choice', choice: 'read-only', probabilities: { 'read-only': 0.95, 'act-or-diagnose': 0.05 } }));
     expect(await route("what's pending?", model)).toEqual({ model: CHAT_CHEAP_MODEL, activeTools: READ_ONLY_CHAT_TOOLS });
     expect(model.doDecide).toHaveBeenCalledOnce();
   });
 
-  it('routes a plain question at the confidence seen in prod (0.72) to gpt-5-mini', async () => {
+  it('routes a plain question at the confidence seen in prod (0.72) to the cheap model', async () => {
     const model = decisionModel(() => ({ type: 'choice', choice: 'read-only', probabilities: { 'read-only': 0.72, 'act-or-diagnose': 0.28 } }));
     expect(await route('which containers have updates?', model)).toEqual({ model: CHAT_CHEAP_MODEL, activeTools: READ_ONLY_CHAT_TOOLS });
   });

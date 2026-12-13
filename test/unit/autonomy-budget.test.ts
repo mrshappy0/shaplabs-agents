@@ -11,7 +11,7 @@ import { json, mockFetch } from '../helpers/fetch-mock';
 const AGENT = 'post-update-watchdog' as const;
 const run = (inputTokens: number, outputTokens: number) => ({
   agent: AGENT,
-  model: 'openai/gpt-5-mini',
+  model: 'openai/gpt-6.1-terra',
   inputTokens,
   outputTokens,
   trigger: 'test',
@@ -23,8 +23,8 @@ afterEach(() => rmSync(agentStatePath(), { force: true }));
 
 describe('estimateCostUsd', () => {
   it('prices known models per million tokens', () => {
-    expect(estimateCostUsd('openai/gpt-5-mini', 1_000_000, 0)).toBeCloseTo(0.25);
-    expect(estimateCostUsd('openai/gpt-5-mini', 0, 1_000_000)).toBeCloseTo(2);
+    expect(estimateCostUsd('openai/gpt-6.1-terra', 1_000_000, 0)).toBeCloseTo(1);
+    expect(estimateCostUsd('openai/gpt-6.1-terra', 0, 1_000_000)).toBeCloseTo(5);
   });
 
   it('charges an unknown model at the most expensive known rate', () => {
@@ -68,19 +68,19 @@ describe('recordLlmRun and the daily cap', () => {
       { method: 'POST', match: /discord\.com\/api\/v10\/channels\/test-channel\/messages$/, respond: () => json({ id: 'm1' }) },
     ]);
 
-    // 4000 output tokens of gpt-5-mini ≈ $0.008: under the cap.
-    await recordLlmRun(run(0, 4000));
+    // 1600 output tokens of gpt-6.1-terra ≈ $0.008: under the cap.
+    await recordLlmRun(run(0, 1600));
     expect(checkLlmBudget(AGENT).ok).toBe(true);
     expect(calls).toHaveLength(0);
 
     // Crosses $0.01.
-    await recordLlmRun(run(0, 4000));
+    await recordLlmRun(run(0, 1600));
     expect(checkLlmBudget(AGENT)).toMatchObject({ ok: false });
     expect(calls).toHaveLength(1);
     expect(JSON.parse(calls[0].body!).content).toMatch(/budget used for today/i);
 
     // Already over: no second alert.
-    await recordLlmRun(run(0, 4000));
+    await recordLlmRun(run(0, 1600));
     expect(calls).toHaveLength(1);
 
     const store = readStore();

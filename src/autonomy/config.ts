@@ -124,7 +124,7 @@ export function dailyBudgetUsd(): number {
  * most expensive known rate, so a new model can only over-count.
  */
 export const MODEL_PRICES_PER_MTOK: Record<string, { input: number; output: number }> = {
-  'openai/gpt-5-mini': { input: 0.25, output: 2.0 },
+  'openai/gpt-6.1-terra': { input: 1.0, output: 5.0 },
   'openai/gpt-5.2': { input: 1.75, output: 14.0 },
 };
 

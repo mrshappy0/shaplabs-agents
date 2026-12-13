@@ -62,6 +62,7 @@ export interface SeenFinding {
   /** Last time it was alerted or deliberately suppressed. */
   handledAt: string;
   title: string;
+  aliases?: string[];
 }
 
 export interface MonitorState {
@@ -90,6 +91,19 @@ export interface AgentStore {
   homeNotes?: HomeNote[];
   /** Learned schedules (src/learned/), by use case id: last nightly run, today's plan, last score. */
   learned?: Record<string, LearnedRunState>;
+  /** Models whose calls are failing now, by model (see llm-health.ts). */
+  llmProblems?: Record<string, LlmProblem>;
+}
+
+export interface LlmProblem {
+  since: string;
+  /** Failures in a row. */
+  failures: number;
+  error: string;
+  /** Last time the owner was told. */
+  alertedAt?: string;
+  /** Only the model check failed so far, not a real call. */
+  fromCheck?: boolean;
 }
 
 export interface LearnedRunState {

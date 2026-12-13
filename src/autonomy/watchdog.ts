@@ -8,7 +8,7 @@
  *                 +60 minutes. Rules decide: fine, still starting, or a problem
  *                 (missing, stopped, restarting, unhealthy, restarted since the
  *                 update).
- *   brain ($)     Only on a problem, and only within budget: gpt-5-mini reads
+ *   brain ($)     Only on a problem, and only within budget: the LLM reads
  *                 what was observed and says recovered / keep watching (and
  *                 when to look again) / regression.
  *
@@ -28,6 +28,8 @@ import { listDockerContainers, type ListDockerContainersOutput } from '../mastra
 import { type AgentId } from './config';
 import { agentLog, checkLlmBudget, isPaused, postAlert, recordLlmRun } from './budget';
 import { homeNoteLines, isIgnored } from './ignores';
+import { recordLlmFailure, recordLlmSuccess } from './llm-health';
+import { CHEAP_MODEL } from './models';
 import { refreshPresence } from './presence';
 import { cancelWake, claimWake, scheduleNextCheck, scheduleSenseCheck } from './schedule';
 import { readStore, updateStore, type Watch, type WatchObservation } from './state';
@@ -343,12 +345,14 @@ async function brainOrAlert(watch: Watch, problems: string[], think: Think, now:
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     agentLog('llm.failed', { agent: WATCHDOG, container, error });
+    await recordLlmFailure(CHEAP_MODEL, err, now);
     await postWatchAlert(`⚠️ ${container} looks unhealthy after its update`, problems.join('\n'), [], `Post-update watchdog · rules only (LLM call failed) · report only`);
     closeWatch(container, 'rule-alert', { why: 'llm failed' });
     return 'rule-alert';
   }
 
   const { output } = result;
+  await recordLlmSuccess(result.model);
   await recordLlmRun({
     agent: WATCHDOG,
     model: result.model,

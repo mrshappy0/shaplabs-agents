@@ -95,13 +95,13 @@ it("routes on the owner's message, not the time signal, and gives the cheap mode
     default: new LibSQLStore({ id: 'test2-libsql', url: 'file::memory:' }),
   });
   const seen: string[] = [];
-  const cheap = { ...stubGpt52(), modelId: 'gpt-5-mini' };
+  const cheap = { ...stubGpt52(), modelId: 'gpt-6.1-terra' };
   const inner = {
     processInput: vi.fn(async (args: { messages: Array<{ role: string; content: { parts?: Array<{ type: string; text?: string }> } }> }) => {
       for (const m of args.messages) seen.push(`${m.role}:${(m.content.parts ?? []).map((p) => p.text ?? '').join('')}`);
       return args.messages as never;
     }),
-    // Stand-in for ModelSelectionProcessor choosing gpt-5-mini.
+    // Stand-in for ModelSelectionProcessor choosing the cheap model.
     processInputStep: vi.fn(() => ({ model: CHAT_CHEAP_MODEL })),
   };
   const log = vi.fn();

@@ -9,7 +9,8 @@
  *   HOME_ASSISTANT_ACCESS_TOKEN  long-lived access token (already in prod env)
  *
  * Rules (the first run learns what's already broken, quietly):
- *   - an entity (incl. automations) newly unavailable for 1 h+
+ *   - an entity (incl. automations) newly unavailable for 1 h+, except weather:
+ *     the public service behind it drops out now and then and comes back
  *   - a battery under 15 %, except phones and other Companion-app devices
  *     (mobile_app): a phone at 5 % is daily life, not a homelab problem
  *   - a lock unlocked, or a garage door open, for 1 h+ at night (22:00–06:00
@@ -31,7 +32,7 @@ interface HaMemory {
   knownUnavailable?: Record<string, true>;
 }
 
-const IGNORED_DOMAINS = new Set(['button', 'input_button', 'scene', 'event', 'update', 'tts', 'stt', 'conversation', 'image', 'notify']);
+const IGNORED_DOMAINS = new Set(['button', 'input_button', 'scene', 'event', 'update', 'tts', 'stt', 'conversation', 'image', 'notify', 'weather']);
 const UNAVAILABLE_FOR_MS = 3600_000;
 const NIGHT_OPEN_MS = 3600_000;
 
@@ -92,7 +93,13 @@ export function haFindings(states: HaState[], timeZone: string, mem: HaMemory, n
     if (s.attributes.device_class === 'battery' && domain === 'sensor' && !opts.skipBattery?.has(s.entity_id)) {
       const pct = Number(s.state);
       if (Number.isFinite(pct) && pct < 15) {
-        findings.push({ id: `battery:${s.entity_id}`, severity: 'warn', title: `${friendly(s)} battery at ${pct}%`, detail: s.entity_id });
+        findings.push({
+          id: `battery:${s.entity_id}`,
+          aliases: [`battery:${friendly(s)}`],
+          severity: 'warn',
+          title: `${friendly(s)} battery at ${pct}%`,
+          detail: s.entity_id,
+        });
       }
     }
 
@@ -101,6 +108,7 @@ export function haFindings(states: HaState[], timeZone: string, mem: HaMemory, n
     if (night && openAtNight && age(s) >= NIGHT_OPEN_MS) {
       findings.push({
         id: `night:${s.entity_id}:${s.last_changed}`,
+        aliases: [`night:${friendly(s)}:${s.last_changed}`],
         severity: 'alert',
         title: `${friendly(s)} has been ${s.state} for ${Math.round(age(s) / 3600_000)} h at night`,
         detail: s.entity_id,
@@ -122,6 +130,7 @@ export function haFindings(states: HaState[], timeZone: string, mem: HaMemory, n
     for (const s of newlyDown) {
       findings.push({
         id: `unavailable:${s.entity_id}`,
+        aliases: [`unavailable:${friendly(s)}`],
         severity: s.entity_id.startsWith('automation.') ? 'alert' : 'warn',
         title: `${friendly(s)} is unavailable`,
         detail: `${s.entity_id}, since ${s.last_changed}.`,

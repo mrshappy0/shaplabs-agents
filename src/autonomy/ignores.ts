@@ -8,6 +8,8 @@
  *   battery:sensor.t6_pro_*            one battery sensor
  *   night:lock.ratgdo32_b1e6a4_lock_remotes:*   that lock, every night
  *   container:code                     the watchdog, for the code container
+ * Home Assistant findings also match with the entity's friendly name in place
+ * of its id, because that is what the owner says: night:*garage*remote*:*
  * An ignore lasts until it's removed, or until its `until` time.
  *
  * Home notes are plain sentences ("the garage remotes are only locked on

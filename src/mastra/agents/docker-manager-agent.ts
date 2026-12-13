@@ -13,6 +13,7 @@ import { storage } from '../storage';
 import { createDiscordChannels } from '../../server/discord-channel';
 import { chatInputProcessors } from './chat-cost-control';
 import { ownerTimeSignal } from './owner-time';
+import { STRONG_MODEL } from '../../autonomy/models';
 
 /**
  * Prompt used to trigger a fresh check when driving the manager agent directly.
@@ -25,7 +26,7 @@ export const DOCKER_CHECK_PROMPT = 'Run a fresh Docker update check now.';
 export const dockerManagerAgent = new Agent({
   id: 'dockerManagerAgent',
   name: 'Docker Update Manager',
-  model: 'openai/gpt-5.2',
+  model: STRONG_MODEL,
   // Tools, not the raw workflows: a chat check must never apply anything by itself.
   tools: {
     checkDockerUpdates,
@@ -39,7 +40,7 @@ export const dockerManagerAgent = new Agent({
     learnedScheduleStatus,
   },
   // Spending limits and model routing: plain read-only questions run on
-  // gpt-5-mini with read-only tools, everything else on gpt-5.2. See chat-cost-control.ts.
+  // the cheap model with read-only tools, everything else on the strong one. See chat-cost-control.ts.
   inputProcessors: chatInputProcessors(),
   // History is bounded by tokens, not message count: one update report can be
   // bigger than twenty chat lines. The budget covers instructions + history +

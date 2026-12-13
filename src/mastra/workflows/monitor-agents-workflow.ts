@@ -3,6 +3,7 @@ import { createWorkflow, createStep } from '@mastra/core/workflows';
 import type { Mastra } from '@mastra/core/mastra';
 import { createFlowGate } from '../../autonomy/flow-gate';
 import { MONITOR_HEARTBEAT_KEY, monitorBrainSchema, runMonitorWake, type MonitorThink } from '../../autonomy/monitor';
+import { checkLlmHealth } from '../../autonomy/llm-health';
 import { MONITORS } from '../../autonomy/monitors';
 import { MONITOR_MODEL } from '../agents/monitor-agent';
 import { BRAIN_TIMEOUT } from '../agents/timeouts';
@@ -31,7 +32,7 @@ export function monitorThink(mastra: Mastra): MonitorThink {
 export const MONITOR_FLOW = { limit: 60, periodMs: 60 * 60_000 };
 const gate = createFlowGate(MONITOR_FLOW);
 
-/** Every 30 min (UTC): arm any monitor without a pending wake. No LLM. */
+/** Every 30 min (UTC): arm any monitor without a pending wake, check the models still work. No LLM. */
 export const MONITOR_HEARTBEAT_SCHEDULE = {
   cron: '*/30 * * * *',
   timezone: 'UTC',
@@ -45,6 +46,7 @@ const wakeStep = createStep({
   execute: async ({ inputData, mastra }) => {
     if (!mastra) throw new Error('Mastra instance not available in monitor step');
     const outcome = await gate.run(() => runMonitorWake(inputData, { think: monitorThink(mastra), monitors: MONITORS }));
+    if (inputData.key === MONITOR_HEARTBEAT_KEY) await checkLlmHealth();
     return { outcome };
   },
 });

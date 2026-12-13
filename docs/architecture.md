@@ -12,7 +12,7 @@ Discord Channel
     │                           src/server/discord-channel.ts
     │                                                            Shared thread: discord-{channelId}-chat
     │                                                            input processors: cost limits (TokenCostControl ×2),
-    │                                                            model router (plain read-only questions → gpt-5-mini)
+    │                                                            model router (plain read-only questions → gpt-6.1-terra)
     │                                                                 │ can run
     │                                                        ┌────────┴────────┐
     │                                                        ▼                 ▼
@@ -35,7 +35,7 @@ Discord Channel
 dockerUpdateCycleWorkflow internals:
     list (Unraid GraphQL) → registry digest check → GitHub releases
       → fixed rules (src/utils/update-rules.ts): safe / reviewFirst / skip
-      → dockerClassifierAgent (gpt-5-mini, no tools): changelog summaries; concerns can only escalate safe → reviewFirst
+      → dockerClassifierAgent (gpt-6.1-terra, no tools): changelog summaries; concerns can only escalate safe → reviewFirst
       → auto-apply safe updates → Discord embed (+ buttons for reviewFirst)
 
 Mastra schedule (daily 18:00 UTC)
@@ -44,7 +44,7 @@ Mastra schedule (daily 18:00 UTC)
 dockerApplyUpdatesWorkflow ──(each container on a new image)──▶ post-update watchdog
     one-off Mastra schedule per container (runAt) ──▶ postUpdateWatchdogWorkflow
       senses: Unraid container state at +5/+15/+30/+60 min → rules (no LLM)
-      problem + budget left → watchdogAgent (gpt-5-mini, no tools): recovered / keep-watching / regression
+      problem + budget left → watchdogAgent (gpt-6.1-terra, no tools): recovered / keep-watching / regression
       keep-watching → scheduleNextCheck (clamped, one pending wake per container) → next one-off schedule
     Mastra schedule (every 30 min) ──▶ same workflow, heartbeat: re-arm lost wakes, close watches > 24 h
 
@@ -52,7 +52,7 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
     one-off Mastra schedule per monitor (key "<agent>:main", runAt) ──▶ monitorAgentsWorkflow
       senses: each agent's APIs → findings with stable ids (no LLM)
       nothing new → next routine check (15 min – 6 h, per agent)
-      new findings + budget → monitorAgent (gpt-5-mini, no tools): alert or let go, optional next-check
+      new findings + budget → monitorAgent (gpt-6.1-terra, no tools): alert or let go, optional next-check
       otherwise → rules post the alert
     Mastra schedule (every 30 min) ──▶ same workflow, heartbeat: arm any monitor without a pending wake
 ```
@@ -71,7 +71,7 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
      of the daily limit one heads-up is posted; at a limit the agent stops and replies with what
      happened and what still works.
    - **Model routing** (Mastra `ModelSelectionProcessor`): plain read-only questions ("what's
-     pending?") run on gpt-5-mini with only the read-only tools; everything else stays on gpt-5.2.
+     pending?") run on gpt-6.1-terra with only the read-only tools; everything else stays on gpt-5.2.
      See [Chat cost control](design-event-driven-agents.md#chat-cost-control) for the safety rules.
 4. Memory loads the last 20 messages from the shared thread (the conversation, not cron or slash-command results)
 5. The agent has two tools (`src/mastra/tools/docker-chat-tools.ts`):
@@ -160,7 +160,7 @@ The first agent built on the "cheap senses, expensive brain" pattern
    rules: missing, not running, restart loop, failing healthcheck, or restarted
    since the update.
 3. All clear at +60 min → the watch closes quietly. No LLM was used.
-4. A problem → if the budget allows, `watchdogAgent` (gpt-5-mini, structured
+4. A problem → if the budget allows, `watchdogAgent` (gpt-6.1-terra, structured
    output, one step) says recovered, keep watching (and when, clamped to
    15 min – 6 h) or regression. A regression posts one alert. If there's no
    budget left (daily dollar cap, 12 LLM wakes a day, 3 per watch) the rules
@@ -193,6 +193,15 @@ has a brain and budget, otherwise the rules post it. Agents without their env
 vars show as "not set up" in `/agents` and check again every few hours. All
 of them only read. Unraid notifications and Fix Common Problems warnings are
 reported once while they stay, not every day.
+
+**When the LLM is down** (`src/autonomy/llm-health.ts`, no LLM involved).
+Failed LLM calls from the monitors, the watchdog and the changelog summaries,
+and permanent errors in chat, post one "LLM not working" message: at once when
+it can't fix itself (model retired, key refused, no credit), after two failures
+in a row otherwise. It repeats daily until a call works, then says so. The
+monitor heartbeat also asks OpenAI every 6 hours, and after each start, whether
+each model in `src/autonomy/models.ts` still exists (a free call). All model
+names live in that file.
 
 **Ignores and home notes** (`src/autonomy/ignores.ts`). In the channel chat the
 owner can say "ignore the thermostat battery", "what are you ignoring?" or
@@ -296,7 +305,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | Mastra REST API access | JWT auth (`MASTRA_JWT_SECRET`) — all `/api/*` routes require `Authorization: Bearer <jwt>`. Studio is served at `/studio` (the page is static; its API calls still need the token). |
 | Unraid API | API key only sent server-side; never exposed to Discord or the browser |
 | Sensitive data in traces | `SensitiveDataFilter` redacts keys/tokens from Mastra observability traces |
-| Chat on the cheap model | A message routed to gpt-5-mini only gets the read-only tools (`check-docker-updates`, `list-agent-alerts`, `query-home-data`, `learned-schedule-status`); it can't apply updates or change alerts and notes, whatever the model decides |
+| Chat on the cheap model | A message routed to gpt-6.1-terra only gets the read-only tools (`check-docker-updates`, `list-agent-alerts`, `query-home-data`, `learned-schedule-status`); it can't apply updates or change alerts and notes, whatever the model decides |
 | Mastra channel webhook | Mastra registers `POST /api/agents/dockerManagerAgent/channels/discord/webhook` without auth; it would accept forged "forwarded Gateway events" from anyone holding the bot token. We don't use it, so `hardenDiscordAdapter` makes it answer 404 (user middleware can't block it) |
 | Gateway login loop | A bad or revoked bot token ends every Gateway session at once; `hardenDiscordAdapter` backs off 5 s → 15 min instead of Mastra's immediate retry |
 | HomeData SQL from chat | The model writes the SQL, so it's untrusted. Layers: role `mastra_ro` (group `homedata_read`, SELECT only, `statement_timeout` and `default_transaction_read_only` on the role); every query in a `READ ONLY` transaction with its own 10 s timeout, always rolled back; a text check (one SELECT/WITH, no comments, no data-modifying CTEs, no `INTO`/`FOR UPDATE`, no file/sleep/settings functions); at most 200 rows and 20 000 characters back to the model |
@@ -318,9 +327,9 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/mastra/workflows/docker-apply-updates-workflow.ts` | 3-step apply workflow: preflight → mutate → verify |
 | `src/mastra/workflows/docker-cron-workflow.ts` | Daily schedule (18:00 UTC): runs the check workflow directly |
 | `src/mastra/workflows/post-update-watchdog-workflow.ts` | Workflow for watchdog wakes (one-off schedules + 30-min heartbeat schedule), with a flow gate |
-| `src/mastra/agents/watchdog-agent.ts` | Watchdog brain: gpt-5-mini, no tools, verdict + next-check delay |
+| `src/mastra/agents/watchdog-agent.ts` | Watchdog brain: gpt-6.1-terra, no tools, verdict + next-check delay |
 | `src/mastra/workflows/monitor-agents-workflow.ts` | Workflow for all monitor agents (one-off schedules + 30-min heartbeat schedule), with a flow gate |
-| `src/mastra/agents/monitor-agent.ts` | Shared monitor brain: gpt-5-mini, no tools, alert or let go |
+| `src/mastra/agents/monitor-agent.ts` | Shared monitor brain: gpt-6.1-terra, no tools, alert or let go |
 | `src/autonomy/monitor.ts`, `src/autonomy/monitors/` | Generic monitor runner; one file per monitor agent |
 | `src/autonomy/` | Event-driven agent plumbing: limits (`config.ts`), budgets and spend log (`budget.ts`), self-scheduling as one-off Mastra schedules (`schedule.ts`), flow gate (`flow-gate.ts`), presence message (`presence.ts`), the watchdog (`watchdog.ts`) |
 | `src/learned/` | Learned schedules: runner (nightly, weekly), window rules, calendar writer, status, use cases (`use-cases/`) |

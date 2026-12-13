@@ -1,4 +1,5 @@
 import { Agent } from '@mastra/core/agent';
+import { CHEAP_MODEL } from '../../autonomy/models';
 
 /**
  * Docker Update Changelog Summariser (registered as dockerClassifierAgent)
@@ -12,7 +13,7 @@ import { Agent } from '@mastra/core/agent';
 export const dockerClassifierAgent = new Agent({
   id: 'dockerClassifierAgent',
   name: 'Docker Changelog Summariser',
-  model: 'openai/gpt-5-mini',
+  model: CHEAP_MODEL,
   instructions: `
 You summarise Docker container release notes for a homelab Unraid server owner.
 
