@@ -46,7 +46,7 @@ const discordPosts = () => discord.filter((c) => c.url.includes('discord.com')).
 function brain(output: Partial<BrainOutput>) {
   return vi.fn<Think>(async () => ({
     output: { verdict: 'recovered', summary: 's', advice: '', nextCheckMinutes: null, reason: 'r', ...output },
-    model: 'openai/gpt-5-mini',
+    model: 'openai/gpt-6.1-terra',
     inputTokens: 1000,
     outputTokens: 500,
   }));

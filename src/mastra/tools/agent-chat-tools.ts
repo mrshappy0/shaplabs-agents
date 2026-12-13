@@ -44,9 +44,9 @@ const NOT_ALLOWED = 'Only the approvers in DISCORD_APPROVER_IDS can change what 
 export function coverage(ignore: Ignore): string {
   const store = readStore();
   const open = AGENT_IDS.flatMap((agent) =>
-    Object.entries(store.monitors[agent]?.seen ?? {}).map(([id, f]) => ({ agent, id, title: f.title })),
+    Object.entries(store.monitors[agent]?.seen ?? {}).map(([id, f]) => ({ agent, id, title: f.title, aliases: f.aliases ?? [] })),
   );
-  const hits = open.filter((f) => findIgnore([ignore], f.agent, [f.id, f.title]));
+  const hits = open.filter((f) => findIgnore([ignore], f.agent, [f.id, f.title, ...f.aliases]));
   if (hits.length) return `It covers ${hits.length} open finding(s): ${hits.map((f) => `\`${f.id}\``).join(', ')}.`;
   if (/^container:/i.test(ignore.pattern)) return 'It applies to future updates of that container.';
   const ids = open.map((f) => `\`${f.id}\` (${f.title})`).slice(0, 15);
@@ -92,6 +92,7 @@ export const ignoreAgentAlerts = createTool({
     "finding's id and title, case ignored, with * as a wildcard, and must match the whole id or title. " +
     'Id formats: battery:<entity_id>, night:<entity_id>:* (unlocked / open at night), ' +
     'unavailable:<entity_id>, notification:*<text>*, fcp:*<text>*, container:<name> (post-update watchdog). ' +
+    'For Home Assistant the entity\'s friendly name also works in place of <entity_id>. ' +
     'Use list-agent-alerts to see exact ids. Prefer a narrow pattern. Leave until empty unless the owner gave an end time.',
   inputSchema: z.object({
     agent: agentEnum.describe('The agent to quiet, or "all".'),

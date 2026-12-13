@@ -56,7 +56,7 @@ decide to run every minute.
 ┌──────────────────────────────────────┐        ┌──────────────────────────────────────┐
 │ SENSES                               │        │ BRAIN                                │
 │  collectors: poll / webhook / stream │ event  │  tier 0: rules (code)                │
-│  → normalise → dedupe → debounce     │ ─────▶ │  tier 1: gpt-5-mini triage           │
+│  → normalise → dedupe → debounce     │ ─────▶ │  tier 1: gpt-6.1-terra triage           │
 │  → "is this interesting?" (rules)    │        │  tier 2: gpt-5.2 agent with tools    │
 │  → keep state & baselines (LibSQL)   │        │  → report / propose action / sleep   │
 └──────────────────────────────────────┘        └──────────────────────────────────────┘
@@ -114,7 +114,7 @@ Gaps:
 | 3. Clamped self-scheduling | `scheduleNextCheck` clamps delay to `[minDelay, maxDelay]` in code. | 15 min … 24 h |
 | 4. Daily wake budget | Counter per agent per day in LibSQL. Once spent, scheduled wakes are dropped; only events rated `urgent` by rules still get through, up to a separate hard cap. | 20 wakes, +5 urgent |
 | 5. Per-run ceiling | `maxSteps` and a token limit on each `generate()`. | 8 steps |
-| 6. Model tiering | Triage on `gpt-5-mini`; `gpt-5.2` only for real findings. | — |
+| 6. Model tiering | Triage on `gpt-6.1-terra`; `gpt-5.2` only for real findings. | — |
 | 7. Spend ledger + kill switch | Record token usage from each run's result; convert to $ with a price table in config. If the last hour is over N× the 7-day hourly average, or the day is over budget: pause the agent (flag in LibSQL) and post to Discord. | $1/day global |
 | 8. OpenAI project budget | Last resort. **Check** whether it's a hard cap or only an alert on this account; don't count on it. | Set to ~2× the global budget |
 
@@ -192,12 +192,12 @@ is kept as it is:
 - Those agents run one step per wake (`maxSteps: 1`), so a per-run ceiling would add nothing.
 
 The two don't overlap: the autonomy budget counts only the monitor/watchdog brains; chat is limited
-only by `TokenCostControl`. (The daily changelog summary, one gpt-5-mini call per check, is under
+only by `TokenCostControl`. (The daily changelog summary, one gpt-6.1-terra call per check, is under
 neither; it costs well under a cent.)
 
-### ModelSelectionProcessor: gpt-5-mini for plain questions
+### ModelSelectionProcessor: gpt-6.1-terra for plain questions
 
-Most chat is "what's pending?", "what are you ignoring?". Those now run on gpt-5-mini;
+Most chat is "what's pending?", "what are you ignoring?". Those now run on gpt-6.1-terra;
 everything else stays on gpt-5.2. A classifier (OpenAI decision model `gpt-6-luna`, ~$0.0001 per
 message) picks the route. Rule we followed: **a turn that can apply updates or change anything must
 not run on the weaker model.** How that's ensured, in layers:
@@ -214,9 +214,9 @@ not run on the weaker model.** How that's ensured, in layers:
    Its instructions say "when in doubt, choose act-or-diagnose". (The bar started at 85%, but those
    instructions keep plain lookups at 72–84%, so nothing was routed; 65% still needs a clear lean, and
    step 3 makes a wrong route harmless.)
-3. **No write tools on the cheap route.** A message routed to gpt-5-mini gets only
+3. **No write tools on the cheap route.** A message routed to gpt-6.1-terra gets only
    `check-docker-updates` (report-only) and `list-agent-alerts` for every step. Even a wrong route
-   can't apply updates, ignore alerts or edit notes; at worst gpt-5-mini answers a question less
+   can't apply updates, ignore alerts or edit notes; at worst gpt-6.1-terra answers a question less
    well, or says it can't do something the owner then asks for directly.
 4. The decision applies to the whole run (`scope: 'run'`): Mastra measured that routing only the
    first step saves almost nothing, because later steps carry the context.
@@ -240,7 +240,7 @@ and ~600 output tokens in total.
 
 | | Before | After |
 |---|---|---|
-| Plain question | ~$0.048 (gpt-5.2) | ~$0.007 (gpt-5-mini) + ~$0.0001 routing |
+| Plain question | ~$0.048 (gpt-5.2) | ~$0.007 (measured on gpt-5-mini; gpt-6.1-terra costs 2.5–4x per token) + ~$0.0001 routing |
 | Action or diagnosis | ~$0.05–0.30 | same |
 | Typical day | ~$0.50 | ~$0.24 |
 | Worst case | unbounded (12 steps × 32k tokens ≈ $0.70 per message, any number of messages) | $0.50 per message, $2 per 24 h |

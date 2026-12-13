@@ -12,7 +12,7 @@
  *      day isn't new. Findings that went away are forgotten, so they're new
  *      again if they come back.
  *   3. nothing new → schedule the next routine check. Most wakes end here.
- *   4. something new → if the agent has a brain and budget, gpt-5-mini decides
+ *   4. something new → if the agent has a brain and budget, the LLM decides
  *      whether it's worth telling the owner, writes the alert, and may ask to
  *      look again sooner or later (clamped). Otherwise the rules post the alert.
  *
@@ -21,6 +21,8 @@
 import { z } from 'zod';
 import { AGENTS, MONITOR_IDS, type AgentId } from './config';
 import { agentLog, checkLlmBudget, isPaused, postAlert, recordLlmRun } from './budget';
+import { recordLlmFailure, recordLlmSuccess } from './llm-health';
+import { bareModel, CHEAP_MODEL } from './models';
 import { refreshPresence } from './presence';
 import { activeIgnores, findIgnore, homeNoteLines } from './ignores';
 import { claimWake, scheduleNextCheck, scheduleSenseCheck } from './schedule';
@@ -32,6 +34,8 @@ export interface Finding {
   severity: 'warn' | 'alert';
   title: string;
   detail: string;
+  /** Other ids an ignore may use, e.g. with the entity's name instead of its id. */
+  aliases?: string[];
   /** Report once while it stays present, instead of again every realertHours. */
   once?: boolean;
 }
@@ -160,7 +164,7 @@ export async function runMonitor(def: MonitorDef, think: MonitorThink, now: Date
     m.memory = memory;
     // Ignored findings are dropped entirely: not alerted, not counted as open.
     const ignores = activeIgnores(store, now);
-    result.findings = result.findings.filter((f) => !findIgnore(ignores, agent, [f.id, f.title]));
+    result.findings = result.findings.filter((f) => !findIgnore(ignores, agent, [f.id, f.title, ...(f.aliases ?? [])]));
     const ids = new Set(result.findings.map((f) => f.id));
     for (const id of Object.keys(m.seen)) if (!ids.has(id)) delete m.seen[id];
     return result.findings.filter((f) => {
@@ -180,7 +184,7 @@ export async function runMonitor(def: MonitorDef, think: MonitorThink, now: Date
     updateStore((store) => {
       const m = monitorState(store, agent);
       for (const f of fresh) {
-        m.seen[f.id] = { firstAt: m.seen[f.id]?.firstAt ?? now.toISOString(), handledAt: now.toISOString(), title: f.title };
+        m.seen[f.id] = { firstAt: m.seen[f.id]?.firstAt ?? now.toISOString(), handledAt: now.toISOString(), title: f.title, aliases: f.aliases };
       }
       if (note) m.notes = [...(m.notes ?? []), `${now.toISOString().slice(0, 16)} ${note}`].slice(-5);
     });
@@ -204,6 +208,7 @@ export async function runMonitor(def: MonitorDef, think: MonitorThink, now: Date
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     agentLog('llm.failed', { agent, error });
+    await recordLlmFailure(CHEAP_MODEL, err, now);
     await postMonitorAlert(agent, 'needs a look', findingLines, '', 'rules only: LLM call failed');
     markHandled(`alerted (rules, LLM failed)`);
     setOutcome(agent, `alerted ${fresh.length} finding(s)`, now);
@@ -212,6 +217,7 @@ export async function runMonitor(def: MonitorDef, think: MonitorThink, now: Date
   }
 
   const { output } = res;
+  await recordLlmSuccess(res.model);
   await recordLlmRun(
     { agent, model: res.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, trigger: fresh.map((f) => f.id).join(',').slice(0, 200), outcome: output.alert ? 'alert' : 'quiet' },
     now,
@@ -219,7 +225,7 @@ export async function runMonitor(def: MonitorDef, think: MonitorThink, now: Date
   markHandled(`${output.alert ? 'alerted' : 'let go'}: ${output.title} (${output.reason})`.slice(0, 240));
 
   if (output.alert) {
-    await postMonitorAlert(agent, output.title, `${output.summary}\n\n${findingLines}`, output.advice, 'gpt-5-mini');
+    await postMonitorAlert(agent, output.title, `${output.summary}\n\n${findingLines}`, output.advice, bareModel(res.model));
   }
   setOutcome(agent, output.alert ? `alerted: ${output.title}` : `let go: ${output.reason}`.slice(0, 200), now);
 

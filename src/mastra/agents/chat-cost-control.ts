@@ -7,7 +7,7 @@
  *
  *   1. ChatModelRouter (wraps Mastra's ModelSelectionProcessor) sends plain
  *      read-only questions ("what's pending?", "what are you ignoring?") to
- *      gpt-5-mini. Everything else stays on gpt-5.2. See keepStrongModel() for
+ *      CHEAP_MODEL (models.ts). Everything else stays on gpt-5.2. See keepStrongModel() for
  *      why a turn that could change something never reaches the cheap model.
  *   2. TokenCostControl, twice: a per-message ceiling (stops a runaway tool
  *      loop) and a rolling 24-hour ceiling for all chat. Both read the cost
@@ -33,15 +33,11 @@ import {
   type TokenCostControlTripwireMetadata,
 } from '@mastra/core/processors';
 import { agentLog, postAlert } from '../../autonomy/budget';
+import { bareModel, CHEAP_MODEL, ROUTER_MODEL, STRONG_MODEL } from '../../autonomy/models';
 
-export const CHAT_STRONG_MODEL = 'openai/gpt-5.2';
-export const CHAT_CHEAP_MODEL = 'openai/gpt-5-mini';
-/**
- * Decides the route. OpenAI's decision endpoint returns a probability for each
- * choice (needed for the confidence threshold); gpt-6-luna is the documented
- * model for it, at $0.10 per million input tokens.
- */
-export const ROUTER_DECISION_MODEL = 'gpt-6-luna';
+export const CHAT_STRONG_MODEL = STRONG_MODEL;
+export const CHAT_CHEAP_MODEL = CHEAP_MODEL;
+export const ROUTER_DECISION_MODEL = bareModel(ROUTER_MODEL);
 /**
  * Confidence the classifier must have that a message is read-only.
  *

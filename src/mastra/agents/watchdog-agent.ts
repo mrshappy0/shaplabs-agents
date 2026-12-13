@@ -1,6 +1,7 @@
 import { Agent } from '@mastra/core/agent';
+import { CHEAP_MODEL } from '../../autonomy/models';
 
-export const WATCHDOG_MODEL = 'openai/gpt-5-mini';
+export const WATCHDOG_MODEL = CHEAP_MODEL;
 
 /**
  * Brain of the post-update watchdog (src/autonomy/watchdog.ts). No tools.

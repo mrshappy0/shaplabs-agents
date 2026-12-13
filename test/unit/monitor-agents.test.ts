@@ -3,6 +3,7 @@
  * calls themselves (mocked HTTP).
  */
 import { describe, expect, it, vi } from 'vitest';
+import { findIgnore } from '../../src/autonomy/ignores';
 import { backupFindings } from '../../src/autonomy/monitors/backup-verifier';
 import { haBaseUrl, haFindings, mobileAppEntities, type HaState } from '../../src/autonomy/monitors/ha-experiment';
 import { fetchMedia, mediaFindings } from '../../src/autonomy/monitors/media-doctor';
@@ -379,6 +380,28 @@ describe('Home Assistant experiment rules', () => {
 
     mockFetch([{ method: 'POST', match: 'http://ha.test/api/template', respond: () => new Response('nope', { status: 401 }) }]);
     expect((await mobileAppEntities('http://ha.test', {})).size).toBe(0);
+  });
+
+  it('can be ignored by the name the owner uses, even after the lock reconnects', () => {
+    const night = new Date('2026-12-02T23:30:00Z');
+    const remotes = (last_changed: string) =>
+      haFindings(
+        [{ ...st('lock.ratgdo32_b1e6a4_lock_remotes', 'unlocked', 0, { friendly_name: 'Garage Door Lock remotes' }), last_changed }],
+        'UTC',
+        { baselined: true },
+        night,
+      ).findings[0];
+    // The pattern the chat agent really saved on 2026-12-08, which never matched the id.
+    const ignore = { id: 'i2', agent: 'all' as const, pattern: 'night:*garage*remote*:*', reason: '', createdAt: '' };
+    for (const f of [remotes('2026-12-02T19:30:00Z'), remotes('2026-12-02T21:00:00Z')]) {
+      expect(findIgnore([ignore], 'ha-experiment', [f.id, f.title])).toBeUndefined();
+      expect(findIgnore([ignore], 'ha-experiment', [f.id, f.title, ...f.aliases!])).toBe(ignore);
+    }
+  });
+
+  it('does not report a weather service that drops out', () => {
+    const r = haFindings([st('weather.nws', 'unavailable'), st('sensor.x', 'unavailable')], 'UTC', { baselined: true }, now);
+    expect(r.findings.map((f) => f.id)).toEqual(['unavailable:sensor.x']);
   });
 
   it('does not flag an unlocked door during the day', () => {

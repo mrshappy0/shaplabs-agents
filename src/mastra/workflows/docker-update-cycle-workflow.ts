@@ -45,6 +45,8 @@ import {
   reviewAlwaysFromEnv,
 } from '../../utils/update-rules';
 import { SUMMARY_TIMEOUT } from '../agents/timeouts';
+import { recordLlmFailure, recordLlmSuccess } from '../../autonomy/llm-health';
+import { CHEAP_MODEL } from '../../autonomy/models';
 
 // Minimal execution context for calling a tool's `execute` directly from a
 // workflow step. These tools read env vars + their input, not the context;
@@ -796,8 +798,10 @@ async function summarizeChangelogs(
       // Ignore anything the model invented.
       if (names.has(item.containerName)) out.set(item.containerName, item);
     }
+    await recordLlmSuccess(CHEAP_MODEL);
   } catch (err) {
     console.error('[docker-update-cycle-workflow] changelog summaries failed; continuing without them:', err);
+    await recordLlmFailure(CHEAP_MODEL, err);
   }
   return out;
 }

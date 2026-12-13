@@ -48,7 +48,7 @@ const hot: Finding = { id: 'disk1:temp', severity: 'warn', title: 'disk1 is runn
 function brain(output: Partial<MonitorBrainOutput>) {
   return vi.fn<MonitorThink>(async () => ({
     output: { alert: true, title: 'Disk trouble', summary: 'disk3 is failing.', advice: 'Replace disk3.', nextCheckMinutes: null, reason: 'errors', ...output },
-    model: 'openai/gpt-5-mini',
+    model: 'openai/gpt-6.1-terra',
     inputTokens: 2000,
     outputTokens: 500,
   }));
@@ -162,6 +162,26 @@ describe('monitor runner', () => {
     expect(await fire(20, think)).toBe('quiet');
     expect(think).toHaveBeenCalledOnce();
     expect(readStore().monitors[AGENT]?.notes?.[0]).toMatch(/let go: .*normal during parity check/);
+  });
+
+  it('tells the owner when the LLM is down, next to the rule alert, and when it is back', async () => {
+    findings = [disk3];
+    const down = vi.fn<MonitorThink>(async () => {
+      throw new Error('The model `gpt-x` has been deprecated, learn more here');
+    });
+    expect(await fire(5, down)).toBe('rule-alert');
+    expect(posts().map((p) => p.content).filter(Boolean)).toEqual([expect.stringMatching(/LLM not working[\s\S]*deprecated/)]);
+    expect(posts().some((p) => p.embeds?.[0].title.includes('needs a look'))).toBe(true);
+
+    findings = [hot];
+    expect(await fire(20, brain({}))).toBe('brain-alert');
+    expect(posts().map((p) => p.content).filter(Boolean)[1]).toMatch(/LLM working again/);
+  });
+
+  it('matches an ignore against a finding\'s aliases', async () => {
+    addIgnore({ agent: AGENT, pattern: 'temp:first disk', reason: 'known' }, at(0));
+    findings = [{ ...hot, aliases: ['temp:First disk'] }];
+    expect(await fire(5, brain({}))).toBe('quiet');
   });
 
   it("uses the brain's next-check request, clamped", async () => {

@@ -45,6 +45,8 @@ import type {
 import { createDiscordAdapter, DiscordInteractionResponseFlag, type DiscordAdapter } from '@chat-adapter/discord';
 import { DISCORD_USER_ID_KEY } from '../mastra/tools/agent-chat-tools';
 import { chunkMessage } from '../utils/discord-bot';
+import { isPermanentLlmError, recordLlmFailure } from '../autonomy/llm-health';
+import { bareModel, MODELS_IN_USE, STRONG_MODEL } from '../autonomy/models';
 import { CHAT_TIMEOUT, isAgentTimeout } from '../mastra/agents/timeouts';
 import {
   DOCKER_CHECK_ACK,
@@ -152,6 +154,11 @@ function chatHandler(kind: 'message' | 'mention'): ChannelHandler {
     } catch (err) {
       // A failed run must still answer, or the owner is left waiting.
       console.error('[discord-channel] chat error:', err);
+      // Other errors may not be the LLM's fault, and the reply below already shows them.
+      const error = err instanceof Error ? err.message : String(err);
+      if (isPermanentLlmError(error)) {
+        await recordLlmFailure(MODELS_IN_USE.find((m) => error.includes(bareModel(m))) ?? STRONG_MODEL, err);
+      }
       await thread.post(chatErrorReply(err)).catch((postErr) =>
         console.error('[discord-channel] could not post the error reply:', postErr),
       );

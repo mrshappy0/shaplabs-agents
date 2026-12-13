@@ -1,6 +1,7 @@
 import { Agent } from '@mastra/core/agent';
+import { CHEAP_MODEL } from '../../autonomy/models';
 
-export const MONITOR_MODEL = 'openai/gpt-5-mini';
+export const MONITOR_MODEL = CHEAP_MODEL;
 
 /**
  * Shared brain of the monitor agents (src/autonomy/monitor.ts): Tower

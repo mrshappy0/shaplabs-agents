@@ -13,6 +13,7 @@ import { agentLog } from './budget';
 import { agentState, globalToday, readStore, updateStore, type AgentStore } from './state';
 import { MONITOR_WORKFLOW_ID } from './config';
 import { activeIgnores } from './ignores';
+import { bareModel } from './models';
 import { LEARNED_SCHEDULES } from '../learned/use-cases';
 import { renderLearnedStatus } from '../learned/status';
 
@@ -68,6 +69,10 @@ export function renderStatus(store: AgentStore, now = new Date()): string {
 
   const ignoring = activeIgnores(store, now).length;
   if (ignoring > 0) lines.push(`🔕 Ignoring ${ignoring} thing${ignoring === 1 ? '' : 's'} (ask "what are you ignoring?")`);
+
+  for (const [model, p] of Object.entries(store.llmProblems ?? {})) {
+    if (p.alertedAt) lines.push(`🚨 LLM not working: \`${bareModel(model)}\` fails since ${ago(p.since, now)} (rules only)`);
+  }
 
   const spent = globalToday(store, now).spendUsd;
   lines.push(`💸 Today: ~$${spent.toFixed(3)} of $${dailyBudgetUsd().toFixed(2)}${spent >= dailyBudgetUsd() ? ' (cap reached: rules only)' : ''}`);
