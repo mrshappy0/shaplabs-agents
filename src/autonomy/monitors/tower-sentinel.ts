@@ -14,6 +14,11 @@
  *     NOTIFICATION_SETTLE_MIN waits for the next check, so a clear can arrive.
  *   - UPS not on mains, or its battery needs replacing
  *
+ * The Appdata Backup plugin posts "[AppdataBackup] Error!" the moment one step
+ * fails, while the run is still going, and "Backup done" when it ends. Its
+ * error waits for that end notice (up to BACKUP_RUN_MAX_MIN), so the report
+ * can say whether the run finished, instead of sounding like the backup died.
+ *
  * Notifications are reported once while they stay unread, not every day.
  * Fix Common Problems' notification only says "warnings found", so its last
  * scan (errors.json, mounted read only) is read instead and each warning
@@ -101,7 +106,29 @@ export interface TowerData {
 /** Minutes a WARNING notification waits for Unraid's own "returned to normal" before it counts. */
 export const NOTIFICATION_SETTLE_MIN = 5;
 
+/** Longest an Appdata Backup error waits for the run's end notice before it is reported anyway. */
+export const BACKUP_RUN_MAX_MIN = 180;
+
 type Notification = NonNullable<TowerData['notifications']>[number];
+
+const isAppdataBackup = (n: Notification) => /appdata.?backup/i.test(`${n.title} ${n.subject}`);
+const BACKUP_FINISHED = /backup (done|finished|complete)/i;
+
+/** The Appdata Backup notice that ended the run this error came from: the first "done" after it. */
+function backupFinish(n: Notification, all: Notification[]): Notification | undefined {
+  const at = n.timestamp ? Date.parse(n.timestamp) : NaN;
+  if (!Number.isFinite(at)) return undefined;
+  return all
+    .filter(
+      (m) =>
+        m !== n &&
+        isAppdataBackup(m) &&
+        BACKUP_FINISHED.test(`${m.subject} ${m.description}`) &&
+        m.timestamp !== null &&
+        Date.parse(m.timestamp) > at,
+    )
+    .sort((a, b) => Date.parse(a.timestamp!) - Date.parse(b.timestamp!))[0];
+}
 
 /** Unraid's "returned to normal" notices, e.g. "Docker image disk utilization returned to normal level". */
 const CLEARED = /returned to normal|back to normal/i;
@@ -268,11 +295,22 @@ export function towerFindings(data: TowerData, mem: TowerMemory, now: Date): Sen
       fcpFindings(data.fcp, add, context);
       continue;
     }
+    let detail = n.description;
+    if (isAppdataBackup(n)) {
+      const finish = backupFinish(n, notifications);
+      if (!finish) {
+        // Still running (or it died without a word): wait for the end notice, within reason.
+        if (Number.isFinite(ts) && now.getTime() - ts < BACKUP_RUN_MAX_MIN * 60_000) continue;
+        detail += ` No "backup done" notice followed within ${BACKUP_RUN_MAX_MIN / 60} h, so the run may not have finished.`;
+      } else {
+        detail += ` The run still finished ("${finish.description}" at ${finish.timestamp}); the error is about part of it, see the backup log.`;
+      }
+    }
     add({
       id: `notification:${n.id}`,
       severity: n.importance === 'ALERT' ? 'alert' : 'warn',
       title: `Unraid: ${n.subject || n.title}`.slice(0, 120),
-      detail: `${n.description}`.slice(0, 300),
+      detail: detail.slice(0, 300),
       once: true,
     });
   }

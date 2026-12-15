@@ -16,7 +16,7 @@ import type { z } from 'zod';
 import type { dockerReportSchema } from '../mastra/workflows/docker-update-cycle-workflow';
 import type { applyUpdatesReportSchema } from '../mastra/workflows/docker-apply-updates-workflow';
 import { postMessage, getMessage, editMessage, buildApprovalComponents, MAX_APPROVAL_BUTTONS } from './discord-bot';
-import { savePending, pruneExpired, findLivePending, markReminded } from './discord-pending';
+import { savePending, pruneExpired, findLivePending, markReminded, dropPending } from './discord-pending';
 
 /** A review-first update waiting this long gets a reminder (and again every this long). */
 export const WAITING_REMINDER_MS = 3 * 24 * 60 * 60 * 1000;
@@ -84,9 +84,14 @@ export type NotifyMode = 'always' | 'actionable';
  * waiting WAITING_REMINDER_MS or more gets a reminder: the daily check posts
  * for it (and again every WAITING_REMINDER_MS while it waits).
  *
+ * Containers can be updated outside the bot (Unraid's Docker tab, a manual
+ * pull). A waiting approval for a container this check found up to date is
+ * dropped, and the report says it was updated elsewhere, so old buttons and
+ * reminders don't linger.
+ *
  * mode "actionable" (the daily cron) posts nothing when there is nothing new:
- * no safe updates being applied, no new review-first updates, no reminders
- * and no errors.
+ * no safe updates being applied, no new review-first updates, no reminders,
+ * no approvals dropped and no errors.
  * mode "always" (/docker-check) always posts.
  *
  * One message per check: the report, with the approval buttons attached. When
@@ -98,6 +103,7 @@ export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode 
   const { summary, safeToUpdate, reviewFirst, registryErrors, skip } = report;
 
   pruneExpired();
+  const updatedElsewhere = dropPending(report.upToDate);
   const newReview = reviewFirst.filter((c) => {
     const live = findLivePending(c.containerName);
     return !live || live.latestVersion !== c.latestVersion;
@@ -119,6 +125,7 @@ export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode 
     safeToUpdate.length === 0 &&
     newReview.length === 0 &&
     reminders.length === 0 &&
+    updatedElsewhere.length === 0 &&
     registryErrors.length === 0
   ) {
     return null;
@@ -148,6 +155,13 @@ export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode 
       ? `⏰ Reminder: still waiting for approval (${waitingReview.length}); use the buttons on the earlier check`
       : `⏳ Still waiting for approval (${waitingReview.length})`;
     fields.push({ name: name.slice(0, 256), value: trunc(lines) });
+  }
+
+  if (updatedElsewhere.length > 0) {
+    const lines = updatedElsewhere
+      .map((c) => `• **${c.containerName}** (was waiting for \`${c.latestVersion}\`): now up to date, approval cleared`)
+      .join('\n');
+    fields.push({ name: `✅ Updated outside the bot (${updatedElsewhere.length})`, value: trunc(lines) });
   }
 
   if (safeToUpdate.length > 0) {

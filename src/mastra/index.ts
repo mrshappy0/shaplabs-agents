@@ -1,7 +1,7 @@
 
 import { Mastra } from '@mastra/core/mastra';
 import { MastraJwtAuth } from '@mastra/auth';
-import { PinoLogger } from '@mastra/loggers';
+import { createLogger } from './logger';
 import { startObservabilityPruning, storage } from './storage';
 import { Observability, MastraStorageExporter, SensitiveDataFilter } from '@mastra/observability';
 import { bindWakeSchedules } from '../autonomy/schedule';
@@ -57,10 +57,7 @@ export const mastra = new Mastra({
     ],
   },
   storage,
-  logger: new PinoLogger({
-    name: 'Mastra',
-    level: 'info',
-  }),
+  logger: createLogger(),
   observability: new Observability({
     configs: {
       default: {

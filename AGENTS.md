@@ -120,7 +120,7 @@ Top-level files define how your Mastra project is configured, built, and connect
 - **Scheduling** is Mastra's built-in scheduler: recurring runs are the `schedule` field on a workflow (always with `timezone: 'UTC'`); agent wakes are one-off `mastra.schedules` rows (`src/autonomy/schedule.ts`). Never set `MASTRA_WORKERS` (it switches scheduled workflows to the evented engine). See docs/architecture.md → "How the schedules work"
 - **`pnpm`** is the package manager (not `npm`)
 - **`.env`** is never committed — copy `.env.example` and fill it in
-- **`mastra.db`**, **`mastra-observability.duckdb`** and **`discord-pending.json`** are local runtime files at the project root — gitignored, safe to delete to reset state
+- **`mastra.db`**, **`mastra-observability.duckdb`**, **`discord-pending.json`** and **`registry-cache.json`** are local runtime files at the project root — gitignored, safe to delete to reset state
 
 ## Mastra Skills
 

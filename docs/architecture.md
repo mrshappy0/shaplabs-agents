@@ -85,12 +85,12 @@ Monitor agents (Tower sentinel, media doctor, network watcher, backup verifier, 
 2. It runs `runDockerCheck` in `discord-commands.ts`
 5. Runs `dockerUpdateCycleWorkflow` **directly** (no LLM manager in the path — "run a check now" is deterministic), which:
    - **Step 1**: Lists all containers from Unraid GraphQL API
-   - **Step 2**: Checks each against its Docker registry for a digest change
+   - **Step 2**: Checks each against its Docker registry for a digest change. Lookups that can't change (manifest → config digest, config → version label) are kept in `registry-cache.json`, so after a restart an unchanged image costs a token and a free `HEAD`. ghcr.io checks run three at a time, and a ghcr burst limit (HTTP 429) is retried after 30, 60 and 90 s
    - **Step 3**: Merges results — splits into: needs update, digest-pinned, up-to-date, errors
    - **Step 4**: Fetches GitHub release notes for containers that have updates
      - The target version is the new image's own `org.opencontainers.image.version` label (read from its config blob, which isn't a counted Docker Hub pull), falling back to GitHub's latest stable release. Only stable release notes between the running and target versions reach the rules and the LLM. A same-version image is reported as a rebuild.
    - **Step 5**: fixed rules classify each update (pre-release → skip; major or 0.x minor bump, database image, explicit breaking-change notes or `DOCKER_UPDATE_REVIEW_ALWAYS` → reviewFirst; containers without an Unraid template → skip; rebuild-only updates → skip except on `DOCKER_REBUILD_DAYS`; otherwise safe). App checks use the app's own API where that answers the question better than release notes (Jackett: only removals of indexers you have configured need approval). `dockerClassifierAgent` only writes changelog summaries: its *concerns* (things you must do) escalate safe → reviewFirst, its *notes* are shown as info. Counts and headline are computed in code.
-6. Posts one Discord message: the report, with approval buttons for new `reviewFirst` updates (state saved to `discord-pending.json`)
+6. Posts one Discord message: the report, with approval buttons for new `reviewFirst` updates (state saved to `discord-pending.json`). A container still waiting for approval that this check found up to date was updated outside the bot (Unraid's Docker tab, a manual pull): its approval is dropped and the report says so
 7. Auto-applies `safeToUpdate` containers via `dockerApplyUpdatesWorkflow`, which adds its results to that same message. Jellyfin isn't restarted while someone is watching (`JELLYFIN_URL`/`JELLYFIN_API_KEY`); it's retried at the next check.
 8. Every step is written to the update run log (`/data/logs/docker-updates.log`)
 
@@ -192,7 +192,9 @@ Nothing new ends the wake. Something new goes to `monitorAgent` if the agent
 has a brain and budget, otherwise the rules post it. Agents without their env
 vars show as "not set up" in `/agents` and check again every few hours. All
 of them only read. Unraid notifications and Fix Common Problems warnings are
-reported once while they stay, not every day.
+reported once while they stay, not every day. An Appdata Backup error is held
+until the plugin's "Backup done" notice (at most 3 h), because the plugin posts
+the error mid-run; the report then says whether the run still finished.
 
 **When the LLM is down** (`src/autonomy/llm-health.ts`, no LLM involved).
 Failed LLM calls from the monitors, the watchdog and the changelog summaries,

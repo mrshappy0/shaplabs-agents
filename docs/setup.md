@@ -67,6 +67,7 @@ Fill in `.env`. Every variable is described below.
 |---|---|
 | `AGENT_DAILY_BUDGET_USD` | Optional. Spend cap for all event-driven agents together per UTC day, estimated from token usage. Default `1`. When it's reached, agents keep watching with rules only (no LLM) until 00:00 UTC, and one alert is posted. Set the OpenAI project budget above this as a last resort. |
 | `AGENT_STATE_PATH` | Optional. Where budgets, pending wakes and watches are kept. Default: `agent-state.json` next to `discord-pending.json` (prod: `/data/agent-state.json`). |
+| `REGISTRY_CACHE_PATH` | Optional. Where the update check keeps registry lookups that never change, so a restart doesn't refetch every manifest. Default: `registry-cache.json` next to `discord-pending.json` (prod: `/data/registry-cache.json`). |
 
 ### Chat cost limits
 
@@ -272,6 +273,7 @@ The app writes two local files at the project root:
 |---|---|
 | `mastra.db` | SQLite database (LibSQL). Stores agent memory threads, traces, and workflow state. |
 | `discord-pending.json` | Pending approval state for review-first containers. Entries expire after 7 days. |
+| `registry-cache.json` | Registry lookups that never change (manifest → config digest, config → version label), at most 2000 of each. Safe to delete: the next check refetches them. |
 | `logs/docker-updates.log` | Update run log (JSON lines): each check's decisions, registry request counts and rate limits, and each container's apply result. Rotates itself at 1 MB and keeps 5 files. Override with `UPDATE_LOG_PATH`. |
 
 All are safe to delete to reset state. They are gitignored.

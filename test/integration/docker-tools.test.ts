@@ -9,6 +9,7 @@ import {
   listDockerContainers,
   updateDockerContainer,
   resetRegistryState,
+  simulateRestartForTests,
   GHCR_PACING,
   UPDATE_MUTATION_TIMING,
   type CheckRegistryUpdatesOutput,
@@ -16,6 +17,8 @@ import {
   type UpdateDockerContainerOutput,
 } from '../../src/mastra/tools/docker-tools';
 import { json, mockFetch, unraidContainersResponse } from '../helpers/fetch-mock';
+import { writeFileSync } from 'node:fs';
+import { registryCachePath } from '../../src/utils/registry-cache';
 
 const UNRAID = process.env.UNRAID_API_URL!;
 /** Tools called directly (as the workflows do) need an observe context. */
@@ -447,5 +450,60 @@ describe('checkRegistryUpdates: ghcr pacing', () => {
 
     expect(results.every((r) => !r.error)).toBe(true);
     expect(peak).toBeLessThanOrEqual(GHCR_PACING.concurrency);
+  });
+});
+
+describe('checkRegistryUpdates: the lookup cache survives a restart', () => {
+  beforeEach(() => resetRegistryState());
+
+  const withDigest = (body: unknown, digest: string) =>
+    new Response(JSON.stringify(body), { status: 200, headers: { 'docker-content-digest': digest } });
+
+  const ghcrRegistry = () =>
+    mockFetch([
+      { match: /ghcr\.io\/token/, respond: () => json({ token: 't' }) },
+      {
+        method: 'HEAD',
+        match: 'https://ghcr.io/v2/linuxserver/jellyfin/manifests/latest',
+        respond: () => new Response(null, { status: 200, headers: { 'docker-content-digest': 'sha256:index' } }),
+      },
+      {
+        method: 'GET',
+        match: 'https://ghcr.io/v2/linuxserver/jellyfin/manifests/latest',
+        respond: () =>
+          withDigest(
+            { manifests: [{ digest: 'sha256:amd', mediaType: 'm', platform: { architecture: 'amd64', os: 'linux' } }] },
+            'sha256:index',
+          ),
+      },
+      {
+        method: 'GET',
+        match: 'https://ghcr.io/v2/linuxserver/jellyfin/manifests/sha256:amd',
+        respond: () => withDigest({ config: { digest: 'sha256:cfg' } }, 'sha256:amd'),
+      },
+    ]);
+
+  const check = async () =>
+    (await checkRegistryUpdates.execute!(
+      { containers: [{ image: 'lscr.io/linuxserver/jellyfin', tag: 'latest', localImageId: 'sha256:cfg' }] },
+      ctx,
+    )) as CheckRegistryUpdatesOutput;
+
+  it('needs only the token and a HEAD after a restart when the tag has not moved', async () => {
+    const calls = ghcrRegistry();
+    expect((await check()).results[0]).toMatchObject({ updateAvailable: false, remoteDigest: 'sha256:cfg' });
+    const before = calls.length;
+    expect(before).toBe(4); // token, HEAD, index GET, platform GET
+
+    simulateRestartForTests();
+    expect((await check()).results[0]).toMatchObject({ updateAvailable: false, remoteDigest: 'sha256:cfg' });
+    expect(calls.slice(before).map((c) => c.method)).toEqual(['GET', 'HEAD']); // token, HEAD
+  });
+
+  it('starts from an empty cache when the saved file is corrupt', async () => {
+    writeFileSync(registryCachePath(), '{not json');
+    const calls = ghcrRegistry();
+    expect((await check()).results[0]).toMatchObject({ updateAvailable: false, remoteDigest: 'sha256:cfg' });
+    expect(calls).toHaveLength(4);
   });
 });

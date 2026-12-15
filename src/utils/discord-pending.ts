@@ -88,6 +88,27 @@ export function findLivePending(
   return null;
 }
 
+/**
+ * Drop these containers from every waiting approval, e.g. because a check found
+ * them already up to date: updated outside the bot (Unraid's Docker tab, a
+ * manual pull). Returns the waiting entries that were dropped.
+ */
+export function dropPending(containerNames: string[]): PendingContainer[] {
+  if (containerNames.length === 0) return [];
+  const names = new Set(containerNames);
+  const store = readStore();
+  const dropped: PendingContainer[] = [];
+  for (const [runId, entry] of Object.entries(store)) {
+    const keep = entry.containers.filter((c) => !names.has(c.containerName));
+    if (keep.length === entry.containers.length) continue;
+    dropped.push(...entry.containers.filter((c) => names.has(c.containerName)));
+    if (keep.length === 0) delete store[runId];
+    else entry.containers = keep;
+  }
+  if (dropped.length > 0) writeStore(store);
+  return dropped;
+}
+
 /** Record that the waiting updates for these containers were just reminded about. */
 export function markReminded(containerNames: string[], at = Date.now()): void {
   if (containerNames.length === 0) return;
