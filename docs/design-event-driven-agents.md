@@ -21,7 +21,7 @@ How step 1 differs from the sketch below:
   and per-watch caps are), and rollback buttons (the watchdog only reports).
 
 How steps 2–4 differ from the sketch below:
-- The five monitors share one generic runner and one Inngest workflow; each
+- The five monitors share one generic runner and one workflow; each
   agent is just its senses and rules (`src/autonomy/monitors/*.ts`).
 - Tower sentinel: the Unraid API has no SMART attributes, only pass/fail, so
   disk health comes from Unraid's disk status, I/O error counts, temperatures,
@@ -37,7 +37,7 @@ How steps 2–4 differ from the sketch below:
 
 ## Problem
 
-Today an LLM only acts when a clock or a person tells it to: the daily Inngest cron
+Today an LLM only acts when a clock or a person tells it to: the daily cron
 (`0 18 * * *`), `/docker-check`, or a chat message. That's predictable and cheap, but:
 
 - It reacts slowly. A container that starts crash-looping at 19:00 goes unnoticed until
