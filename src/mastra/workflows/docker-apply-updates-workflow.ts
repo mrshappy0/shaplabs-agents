@@ -47,6 +47,7 @@ import { notifyApplyReport } from '../../utils/discord-tools';
 import { busyReason } from '../../utils/app-checks';
 import { updateLog } from '../../utils/update-log';
 import { startWatches } from '../../autonomy/watchdog';
+import { noteBotUpdateEnded, noteBotUpdateStarted } from '../../autonomy/outside-updates';
 
 // Minimal execution context for calling a tool's `execute` directly from a
 // workflow step — see the note in docker-update-cycle-workflow.ts.
@@ -466,11 +467,19 @@ const applyUpdatesStep = createStep({
         continue;
       }
       applying.add(container.containerName);
+      // So the watchdog's heartbeat doesn't take this update for one made outside the bot.
+      noteBotUpdateStarted(container.containerName);
+      let endImage: string | undefined;
       const started = Date.now();
       updateLog('apply.container.start', { container: container.containerName, image: `${container.image}:${container.tag}` });
       try {
         const outcome = await applyOne(container);
         outcomes.push(outcome);
+        // pending: it may still land (undefined keeps it counted as the bot's for a while).
+        endImage =
+          outcome.result === 'updated' ? outcome.newImageId
+          : outcome.result === 'pending' ? undefined
+          : outcome.previousImageId;
         updateLog('apply.container.done', {
           container: container.containerName,
           result: outcome.result,
@@ -487,6 +496,7 @@ const applyUpdatesStep = createStep({
         });
       } finally {
         applying.delete(container.containerName);
+        noteBotUpdateEnded(container.containerName, endImage);
       }
     }
 

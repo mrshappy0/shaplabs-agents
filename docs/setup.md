@@ -67,6 +67,7 @@ Fill in `.env`. Every variable is described below.
 |---|---|
 | `AGENT_DAILY_BUDGET_USD` | Optional. Spend cap for all event-driven agents together per UTC day, estimated from token usage. Default `1`. When it's reached, agents keep watching with rules only (no LLM) until 00:00 UTC, and one alert is posted. Set the OpenAI project budget above this as a last resort. |
 | `AGENT_STATE_PATH` | Optional. Where budgets, pending wakes and watches are kept. Default: `agent-state.json` next to `discord-pending.json` (prod: `/data/agent-state.json`). |
+| `APPDATA_BACKUP_LOG_PATH` | Optional. The Appdata Backup plugin's run log, read to say "updated by Appdata Backup" for containers updated outside the bot. Default: `/host/appdata-backup/ab.log` (`docker-compose.yml` mounts Tower's `/tmp/appdata.backup` there, read only). Missing = such updates are reported as "not the bot". |
 | `REGISTRY_CACHE_PATH` | Optional. Where the update check keeps registry lookups that never change, so a restart doesn't refetch every manifest. Default: `registry-cache.json` next to `discord-pending.json` (prod: `/data/registry-cache.json`). |
 
 ### Chat cost limits

@@ -29,6 +29,10 @@ services:
       # Fix Common Problems' last scan (errors.json), read only, so the Tower
       # sentinel can say what the warnings are instead of "go look".
       - /tmp/fix.common.problems:/host/fix-common-problems:ro
+      # Appdata Backup's current run log (ab.log), read only, so the bot can
+      # say "updated by Appdata Backup" for the containers the plugin updates
+      # after its backup. The plugin clears the log files, not the folder.
+      - /tmp/appdata.backup:/host/appdata-backup:ro
     # `default` is the project's own network (the one it had implicitly).
     # `homedata` is the external network of the HomeData stack (repo
     # shaplabs-homedata): TimescaleDB, read-only as role mastra_ro, and the

@@ -166,6 +166,16 @@ The first agent built on the "cheap senses, expensive brain" pattern
    budget left (daily dollar cap, 12 LLM wakes a day, 3 per watch) the rules
    post the alert themselves.
 5. Report only: the watchdog never changes a container.
+6. Updates made outside the bot are watched too. The 30-min heartbeat lists the
+   containers once (no LLM) and compares each image with the last one seen
+   (`images` in `agent-state.json`; the first run only records). A changed
+   image that the bot didn't put there (the apply run marks the containers it
+   is updating) posts one "🔄 Updated outside the bot" message and starts a
+   watch. Who did it comes from the Appdata Backup plugin's run log
+   (`/tmp/appdata.backup/ab.log`, mounted read only), which updates containers
+   after its backup on the 1st and 15th; anything else is "not the bot". The
+   bot's own container is left out, since every deploy recreates it
+   (`src/autonomy/outside-updates.ts`).
 
 Budgets, the pause flag and pending wakes live in `agent-state.json` next to
 `discord-pending.json`. Every LLM call is logged with tokens and estimated cost
@@ -333,7 +343,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/mastra/workflows/monitor-agents-workflow.ts` | Workflow for all monitor agents (one-off schedules + 30-min heartbeat schedule), with a flow gate |
 | `src/mastra/agents/monitor-agent.ts` | Shared monitor brain: gpt-6.1-terra, no tools, alert or let go |
 | `src/autonomy/monitor.ts`, `src/autonomy/monitors/` | Generic monitor runner; one file per monitor agent |
-| `src/autonomy/` | Event-driven agent plumbing: limits (`config.ts`), budgets and spend log (`budget.ts`), self-scheduling as one-off Mastra schedules (`schedule.ts`), flow gate (`flow-gate.ts`), presence message (`presence.ts`), the watchdog (`watchdog.ts`) |
+| `src/autonomy/` | Event-driven agent plumbing: limits (`config.ts`), budgets and spend log (`budget.ts`), self-scheduling as one-off Mastra schedules (`schedule.ts`), flow gate (`flow-gate.ts`), presence message (`presence.ts`), the watchdog (`watchdog.ts`) and its check for updates made outside the bot (`outside-updates.ts`) |
 | `src/learned/` | Learned schedules: runner (nightly, weekly), window rules, calendar writer, status, use cases (`use-cases/`) |
 | `src/integrations/home-assistant/` | HA client with per-use-case write policy; one-shot websocket for calendar deletes |
 | `src/integrations/homedata/` | Read-only SQL over the HomeData archive, and the learner API client |
