@@ -83,6 +83,26 @@ describe('notifyUpdateReport', () => {
     expect(manual[0].embeds[0].fields!.map((f) => f.name)).toEqual(['⏳ Still waiting for approval (1)']);
   });
 
+  it('clears a waiting approval and says so when the container was updated outside the bot', async () => {
+    const calls = mockFetch([{ method: 'POST', match: DISCORD, respond: () => json({ id: 'm' }) }]);
+    await notifyUpdateReport(report({ reviewFirst: [review('unpackerr', '1.1.1')] }), 'actionable');
+    expect(findLivePending('unpackerr')).not.toBeNull();
+
+    calls.length = 0;
+    // Next day the owner has updated it from Unraid: the check finds it up to date.
+    await notifyUpdateReport(report({ upToDate: ['a', 'unpackerr'] }), 'actionable');
+    const next = posts(calls);
+    expect(next).toHaveLength(1);
+    const field = next[0].embeds[0].fields!.find((f) => f.name.startsWith('✅ Updated outside the bot'))! as { name: string; value: string };
+    expect(field.name).toBe('✅ Updated outside the bot (1)');
+    expect(field.value).toContain('unpackerr');
+    expect(findLivePending('unpackerr')).toBeNull();
+
+    calls.length = 0;
+    // Said once: the day after is quiet again.
+    expect(await notifyUpdateReport(report({ upToDate: ['a', 'unpackerr'] }), 'actionable')).toBeNull();
+  });
+
   it('keeps the warnings on a waiting update and reminds about it after 3 days, then every 3 days', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {

@@ -1,5 +1,6 @@
 import { createTool } from '@mastra/core/tools';
 import { updateLog } from '../../utils/update-log';
+import { deleteRegistryCache, loadRegistryCache, saveRegistryCache } from '../../utils/registry-cache';
 import { z } from 'zod';
 
 // ---------------------------------------------------------------------------
@@ -473,6 +474,8 @@ async function getRegistryToken(tokenUrl: string): Promise<string> {
 //   3. Only GET when the tag points somewhere new.
 //   4. After a 429, stop calling Docker Hub until the limit window passes,
 //      so the bot doesn't use up the quota Unraid needs to pull updates.
+//   5. Save the caches to a file (utils/registry-cache.ts), so a restart
+//      doesn't make the next check fetch every manifest again.
 
 const MANIFEST_ACCEPT = [
   'application/vnd.oci.image.index.v1+json',
@@ -484,13 +487,47 @@ const MANIFEST_ACCEPT = [
 const CONFIG_CACHE_MAX = 2000;
 /** `${registryUrl}/${repo}@${manifestDigest}` → image config digest. */
 const configDigestCache = new Map<string, string>();
+/** `${registryUrl}/${repo}@${configDigest}` → the app version in that image's labels (null = none). */
+const imageVersionCache = new Map<string, string | null>();
+
+/** Whether the caches were read from the file yet, and whether they changed since the last save. */
+let registryCacheLoaded = false;
+let registryCacheDirty = false;
+
+function ensureRegistryCacheLoaded(): void {
+  if (registryCacheLoaded) return;
+  registryCacheLoaded = true;
+  const saved = loadRegistryCache();
+  for (const [k, v] of Object.entries(saved.configDigests)) configDigestCache.set(k, v);
+  for (const [k, v] of Object.entries(saved.versions)) imageVersionCache.set(k, v);
+}
+
+/** Map insertion order is age order: drop the oldest entry once the map is full. */
+function boundedSet<V>(map: Map<string, V>, key: string, value: V): void {
+  if (!map.has(key) && map.size >= CONFIG_CACHE_MAX) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+  registryCacheDirty = true;
+}
 
 function cacheConfig(key: string, configDigest: string): void {
-  if (configDigestCache.size >= CONFIG_CACHE_MAX) {
-    const oldest = configDigestCache.keys().next().value;
-    if (oldest !== undefined) configDigestCache.delete(oldest);
+  boundedSet(configDigestCache, key, configDigest);
+}
+
+/** Save the caches when a check added to them. A failed save only costs requests next time. */
+function persistRegistryCache(): void {
+  if (!registryCacheDirty) return;
+  try {
+    saveRegistryCache({
+      configDigests: Object.fromEntries(configDigestCache),
+      versions: Object.fromEntries(imageVersionCache),
+    });
+    registryCacheDirty = false;
+  } catch (err) {
+    updateLog('registry.cache-save-failed', { error: err instanceof Error ? err.message : String(err) });
   }
-  configDigestCache.set(key, configDigest);
 }
 
 /** Epoch ms until which Docker Hub calls are skipped after a 429. */
@@ -548,13 +585,12 @@ function noteRateLimit(registryUrl: string, res: Response): never {
     dockerHubBlockedUntil = Date.now() + waitMs;
   }
   throw new RegistryRateLimitError(
-    `${registryName(registryUrl)} rate limit reached (HTTP 429); skipped so the quota is left for Unraid.` +
-      (isDockerHub(registryUrl) ? ' Setting DOCKERHUB_USERNAME/DOCKERHUB_TOKEN raises the limit.' : ''),
+    isDockerHub(registryUrl)
+      ? `${registryName(registryUrl)} rate limit reached (HTTP 429); skipped so the quota is left for Unraid. ` +
+          'Setting DOCKERHUB_USERNAME/DOCKERHUB_TOKEN raises the limit.'
+      : `${registryName(registryUrl)} rate limit reached (HTTP 429), still limited after retrying; checked again tomorrow.`,
   );
 }
-
-/** `${registryUrl}/${repo}@${configDigest}` → the app version in that image's labels (null = none). */
-const imageVersionCache = new Map<string, string | null>();
 
 /**
  * Read the app version the new image declares, from its config blob.
@@ -577,11 +613,7 @@ async function getRemoteImageVersion(
     if (!res.ok) return null;
     const body = (await res.json()) as { config?: { Labels?: Record<string, string> | null } };
     const version = versionFromLabels(body.config?.Labels);
-    if (imageVersionCache.size >= CONFIG_CACHE_MAX) {
-      const oldest = imageVersionCache.keys().next().value;
-      if (oldest !== undefined) imageVersionCache.delete(oldest);
-    }
-    imageVersionCache.set(key, version);
+    boundedSet(imageVersionCache, key, version);
     return version;
   } catch {
     return null;
@@ -590,13 +622,15 @@ async function getRemoteImageVersion(
 
 // ── ghcr.io pacing ────────────────────────────────────────────────────────────
 //
-// ghcr answers bursts with 429 and "retry-after: 0" (seen at about 40 requests
-// into a 20-wide batch), i.e. a short burst limit, not a quota. So ghcr checks
-// run a few at a time, and a ghcr 429 is retried after a pause instead of
-// leaving the container unchecked. Docker Hub keeps its own rule (stop after a
-// 429), because there a 429 means the hourly pull quota is used up.
+// ghcr answers bursts with 429 and "retry-after: 0", i.e. a burst limit, not a
+// quota. In prod it starts at about 55 requests within 10 s and still refuses
+// 20 s later, so the window is closer to a minute. ghcr checks therefore run a
+// few at a time, and a ghcr 429 is retried after pauses long enough to outlast
+// that window instead of leaving the container unchecked (the daily check has
+// time to wait). Docker Hub keeps its own rule (stop after a 429), because
+// there a 429 means the hourly pull quota is used up.
 
-export const GHCR_PACING = { concurrency: 4, retryDelaysMs: [5_000, 20_000] };
+export const GHCR_PACING = { concurrency: 3, retryDelaysMs: [30_000, 60_000, 90_000] };
 
 let ghcrActive = 0;
 const ghcrWaiting: Array<() => void> = [];
@@ -629,11 +663,22 @@ async function paced<T>(registryUrl: string, label: string, fn: () => Promise<T>
   });
 }
 
-/** Test hook: forget cached digests and any Docker Hub cool-down. */
+/** Test hook: forget cached digests (in memory and on disk) and any Docker Hub cool-down. */
 export function resetRegistryState(): void {
   configDigestCache.clear();
   imageVersionCache.clear();
+  deleteRegistryCache();
+  registryCacheLoaded = false;
+  registryCacheDirty = false;
   dockerHubBlockedUntil = 0;
+}
+
+/** Test hook: drop the in-memory caches as a restart would, keeping the saved file. */
+export function simulateRestartForTests(): void {
+  configDigestCache.clear();
+  imageVersionCache.clear();
+  registryCacheLoaded = false;
+  registryCacheDirty = false;
 }
 
 /** HEAD a manifest reference; returns its digest, or null when the registry doesn't say. */
@@ -686,6 +731,7 @@ async function getRemoteConfigDigest(
     );
   }
 
+  ensureRegistryCacheLoaded();
   const key = (digest: string) => `${registryUrl}/${repo}@${digest}`;
 
   // 1. Free: which manifest does the tag point to right now?
@@ -760,6 +806,7 @@ export const checkRegistryUpdates = createTool({
   }),
   execute: async ({ containers }) => {
     const batch = containers.slice(0, 20);
+    ensureRegistryCacheLoaded();
 
     const results = await Promise.all(
       batch.map(async ({ image, tag, localImageId }) => {
@@ -810,6 +857,7 @@ export const checkRegistryUpdates = createTool({
       }),
     );
 
+    persistRegistryCache();
     return { results };
   },
 });

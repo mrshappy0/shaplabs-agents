@@ -54,6 +54,16 @@ export interface Watch {
   sinceAt?: string;
   /** Last thing the brain said, fed back to it next time. */
   lastBrainNote?: string;
+  /** Who updated it, when not the bot (see outside-updates.ts). */
+  source?: string;
+}
+
+/** The image a container ran when last seen (see outside-updates.ts). */
+export interface KnownImage {
+  imageId: string;
+  running: boolean;
+  /** The bot is updating it: leave it alone until this time. */
+  botUntil?: string;
 }
 
 /** A finding a monitor already reported (or chose not to), so it isn't reported again every check. */
@@ -93,6 +103,8 @@ export interface AgentStore {
   learned?: Record<string, LearnedRunState>;
   /** Models whose calls are failing now, by model (see llm-health.ts). */
   llmProblems?: Record<string, LlmProblem>;
+  /** The image each container ran when last seen, to notice updates made outside the bot. */
+  images?: Record<string, KnownImage>;
 }
 
 export interface LlmProblem {

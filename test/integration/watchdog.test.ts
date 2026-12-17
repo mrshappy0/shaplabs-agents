@@ -3,7 +3,9 @@
  * wake scheduling captured), real rules, Unraid and Discord over mocked HTTP, and
  * a fake brain in place of the LLM.
  */
-import { rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setWakeSender, type WakeEvent } from '../../src/autonomy/schedule';
 import { agentStatePath, readStore } from '../../src/autonomy/state';
@@ -174,5 +176,59 @@ describe('post-update watchdog', () => {
 
     await runWatchdogWake({ key: HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), now: () => at(25 * 60) });
     expect(readStore().watches).toEqual({});
+  });
+});
+
+describe('post-update watchdog: updates made outside the bot', () => {
+  let images: Record<string, string>;
+
+  beforeEach(() => {
+    images = { unpackerr: 'sha256:u1', mastra: 'sha256:m1' };
+    discord = mockFetch([
+      {
+        match: 'http://unraid.test/graphql',
+        respond: () =>
+          unraidContainersResponse([
+            { id: 'srv:c2', name: 'unpackerr', image: 'golift/unpackerr:latest', imageId: images.unpackerr, state: 'RUNNING', status: 'Up 2 hours' },
+            { id: 'srv:aaaaaaaaaaaa0000', name: 'mastra', image: 'o0atomos0o/mastra-app:latest', imageId: images.mastra, state: 'RUNNING', status: 'Up 1 minute' },
+          ]),
+      },
+      { method: 'POST', match: /discord\.com\/api\/v10\/channels\/test-channel\/messages$/, respond: () => json({ id: 'm1' }) },
+    ]);
+    const dir = mkdtempSync(join(tmpdir(), 'ab-'));
+    writeFileSync(join(dir, 'ab.log'), "[15.12.2026 04:09:32][ℹ️][unpackerr] 'unpackerr' updated.\n");
+    vi.stubEnv('APPDATA_BACKUP_LOG_PATH', join(dir, 'ab.log'));
+    vi.stubEnv('HOSTNAME', 'aaaaaaaaaaaa');
+  });
+
+  const heartbeatAt = (minutes: number) => runWatchdogWake({ key: HEARTBEAT_KEY, wakeId: '' }, { think: brain({}), now: () => at(minutes) });
+  const outsidePosts = () => discordPosts().filter((p) => p.embeds?.[0]?.title?.startsWith('🔄'));
+
+  it('says who updated a container, once, and watches it like its own updates', async () => {
+    await heartbeatAt(30); // first look: only records what runs
+    expect(outsidePosts()).toEqual([]);
+
+    images.unpackerr = 'sha256:u2';
+    await heartbeatAt(60);
+    const posts = outsidePosts();
+    expect(posts).toHaveLength(1);
+    expect(posts[0].embeds[0].title).toBe('🔄 Updated outside the bot (1)');
+    expect(posts[0].embeds[0].description).toContain('**unpackerr**: by Appdata Backup at 04:09 (15.12.2026)');
+    expect(readStore().watches.unpackerr).toMatchObject({
+      previousImageId: 'sha256:u1',
+      newImageId: 'sha256:u2',
+      source: 'Appdata Backup at 04:09 (15.12.2026)',
+    });
+
+    await heartbeatAt(90);
+    expect(outsidePosts()).toHaveLength(1);
+  });
+
+  it("leaves out the bot's own container, which every deploy recreates", async () => {
+    await heartbeatAt(30);
+    images.mastra = 'sha256:m2';
+    await heartbeatAt(60);
+    expect(outsidePosts()).toEqual([]);
+    expect(readStore().watches.mastra).toBeUndefined();
   });
 });

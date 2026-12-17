@@ -16,6 +16,10 @@
  * a problem the brain can't look at (budget, per-watch cap), → one Discord
  * alert and the watch closes. Watches never live longer than 24 h.
  *
+ * Updates made outside the bot (Appdata Backup after its backup, Unraid's
+ * Docker tab, a manual pull) are noticed by the heartbeat and watched the same
+ * way, with who did it in the message (see outside-updates.ts).
+ *
  * Not watched: a container that was stopped before its update (Unraid
  * recreates it stopped, which is expected), and one the owner told the agents
  * to ignore (`container:<name>`, see ignores.ts).
@@ -31,6 +35,7 @@ import { homeNoteLines, isIgnored } from './ignores';
 import { recordLlmFailure, recordLlmSuccess } from './llm-health';
 import { CHEAP_MODEL } from './models';
 import { refreshPresence } from './presence';
+import { detectOutsideUpdates, updateSource } from './outside-updates';
 import { cancelWake, claimWake, scheduleNextCheck, scheduleSenseCheck } from './schedule';
 import { readStore, updateStore, type Watch, type WatchObservation } from './state';
 
@@ -143,7 +148,8 @@ function brainPrompt(watch: Watch, problems: string[], budgetLeft: number): stri
   const rel = (iso: string) => `+${Math.round((new Date(iso).getTime() - started.getTime()) / 60_000)} min`;
   return [
     `Container: ${watch.container}`,
-    `Updated at: ${watch.startedAt} (image ${short(watch.previousImageId)} → ${short(watch.newImageId)})`,
+    `Updated at: ${watch.startedAt} (image ${short(watch.previousImageId)} → ${short(watch.newImageId)})` +
+      (watch.source ? `, by ${watch.source}, not by the update bot` : ''),
     '',
     'Observations since the update:',
     ...watch.observations.map((o) =>
@@ -170,6 +176,8 @@ export interface WatchRequest {
   newImageId?: string;
   /** false: it was stopped before the update, so staying stopped is expected. */
   wasRunning?: boolean;
+  /** Who updated it, when not the bot. */
+  source?: string;
 }
 
 /** Why a container that was just updated isn't watched, or null to watch it. */
@@ -196,6 +204,7 @@ export async function startWatches(items: WatchRequest[], now = new Date()): Pro
           startedAt: now.toISOString(),
           previousImageId: item.previousImageId,
           newImageId: item.newImageId,
+          ...(item.source ? { source: item.source } : {}),
           checks: 0,
           llmWakes: 0,
           observations: [],
@@ -224,7 +233,14 @@ function closeWatch(container: string, outcome: string, fields: Record<string, s
   refreshPresence();
 }
 
-async function postWatchAlert(title: string, description: string, fields: { name: string; value: string }[], footer: string) {
+async function postWatchAlert(
+  title: string,
+  description: string,
+  fields: { name: string; value: string }[],
+  footer: string,
+  source?: string,
+) {
+  if (source) fields = [{ name: 'Updated by', value: source }, ...fields];
   await postAlert('', {
     embeds: [
       {
@@ -334,6 +350,7 @@ async function brainOrAlert(watch: Watch, problems: string[], think: Think, now:
       problems.join('\n'),
       [],
       `Post-update watchdog · rules only (${why}) · report only`,
+      watch.source,
     );
     closeWatch(container, 'rule-alert', { why });
     return 'rule-alert';
@@ -346,7 +363,7 @@ async function brainOrAlert(watch: Watch, problems: string[], think: Think, now:
     const error = err instanceof Error ? err.message : String(err);
     agentLog('llm.failed', { agent: WATCHDOG, container, error });
     await recordLlmFailure(CHEAP_MODEL, err, now);
-    await postWatchAlert(`⚠️ ${container} looks unhealthy after its update`, problems.join('\n'), [], `Post-update watchdog · rules only (LLM call failed) · report only`);
+    await postWatchAlert(`⚠️ ${container} looks unhealthy after its update`, problems.join('\n'), [], `Post-update watchdog · rules only (LLM call failed) · report only`, watch.source);
     closeWatch(container, 'rule-alert', { why: 'llm failed' });
     return 'rule-alert';
   }
@@ -378,6 +395,7 @@ async function brainOrAlert(watch: Watch, problems: string[], think: Think, now:
         { name: 'Suggestion', value: output.advice },
       ],
       'Post-update watchdog · report only, nothing was changed',
+      watch.source,
     );
     closeWatch(container, 'regression');
     return 'brain-regression';
@@ -393,7 +411,7 @@ async function brainOrAlert(watch: Watch, problems: string[], think: Think, now:
     if (!res.accepted) {
       await postWatchAlert(`⚠️ ${container} looks unhealthy after its update`, output.summary, [
         { name: 'What I saw', value: problems.join('\n') },
-      ], `Post-update watchdog · couldn't schedule another look (${res.note}) · report only`);
+      ], `Post-update watchdog · couldn't schedule another look (${res.note}) · report only`, watch.source);
       closeWatch(container, 'rule-alert', { why: res.note ?? 'not scheduled' });
       return 'rule-alert';
     }
@@ -426,7 +444,52 @@ export async function heartbeat(now = new Date()): Promise<void> {
       await scheduleSenseCheck(WATCHDOG, watchKey(watch.container), { delayMinutes: 0, reason: `re-arm ${watch.container}` }, now);
     }
   }
+  await checkOutsideUpdates(now);
   refreshPresence();
+}
+
+/**
+ * Notice containers updated outside the bot since the last heartbeat, say so
+ * once (with who did it, when known) and watch them like the bot's own
+ * updates. One Unraid call, no LLM. Never throws.
+ */
+export async function checkOutsideUpdates(now = new Date()): Promise<void> {
+  try {
+    const list = (await listDockerContainers.execute!({ stateFilter: null }, toolCtx)) as ListDockerContainersOutput;
+    if (list.error) {
+      agentLog('outside-updates.sense-error', { error: list.error });
+      return;
+    }
+    // Not the bot's own container: a deploy recreates it, and it can't watch itself.
+    // Docker sets HOSTNAME to the container id's first 12 characters; Unraid's id may carry a "<server>:" prefix.
+    const self = process.env.HOSTNAME;
+    const isSelf = (dockerId: string) => !!self && /^[0-9a-f]{12}$/.test(self) && (dockerId.split(':').pop() ?? '').startsWith(self);
+    const others = list.containers.filter((c) => !isSelf(c.dockerId));
+    const changes = detectOutsideUpdates(others, now);
+    if (changes.length === 0) return;
+
+    const items = changes.map((c) => ({ ...c, source: updateSource(c.container, now) }));
+    const lines: string[] = [];
+    for (const item of items) {
+      const skip = skipWatchReason(item, now);
+      agentLog('outside-update', { container: item.container, source: item.source, watched: skip ? `no: ${skip}` : 'yes' });
+      lines.push(`• **${item.container}**: by ${item.source}${skip ? `; not watched (${skip})` : ''}`);
+    }
+    await postAlert('', {
+      embeds: [
+        {
+          title: `🔄 Updated outside the bot (${items.length})`,
+          description: lines.join('\n').slice(0, 2000),
+          color: 0x3498db,
+          footer: { text: 'Post-update watchdog · watching them for an hour, like the bot’s own updates · report only' },
+          timestamp: now.toISOString(),
+        },
+      ],
+    });
+    await startWatches(items, now);
+  } catch (err) {
+    agentLog('outside-updates.failed', { error: err instanceof Error ? err.message : String(err) });
+  }
 }
 
 /** After `/agents resume`: give every open watch a fresh look soon. */

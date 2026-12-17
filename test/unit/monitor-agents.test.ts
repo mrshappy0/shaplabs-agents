@@ -122,6 +122,25 @@ describe('Tower sentinel rules', () => {
     expect(ids(towerFindings(tower({}, { notifications: [{ ...warn(minsAgo(1)), importance: 'ALERT' }] }), {}, now))).toEqual(['notification:hi']);
   });
 
+  it('holds an Appdata Backup error until the run ends, then says whether it finished', () => {
+    const minsAgo = (m: number) => new Date(now.getTime() - m * 60_000).toISOString();
+    const error = (ts: string) => ({ id: 'ab-err', title: 'Appdata Backup', subject: '[AppdataBackup] Error!', description: 'Please check the backup log!', importance: 'ALERT', timestamp: ts });
+    const done = (ts: string) => ({ id: 'ab-done', title: 'Appdata Backup', subject: 'Appdata Backup', description: 'Backup done [0h, 32m]!', importance: 'INFO', timestamp: ts });
+
+    // Mid-run: the error alone waits.
+    expect(ids(towerFindings(tower({}, { notifications: [error(minsAgo(1))] }), {}, now))).toEqual([]);
+
+    // Run ended: one finding that says it still finished.
+    const r = towerFindings(tower({}, { notifications: [done(minsAgo(1)), error(minsAgo(4))] }), {}, now);
+    expect(ids(r)).toEqual(['notification:ab-err']);
+    expect(r.findings[0].detail).toMatch(/still finished \("Backup done \[0h, 32m\]!"/);
+
+    // No end notice for hours: report it as possibly unfinished.
+    const late = towerFindings(tower({}, { notifications: [error(minsAgo(200))] }), {}, now);
+    expect(ids(late)).toEqual(['notification:ab-err']);
+    expect(late.findings[0].detail).toMatch(/may not have finished/);
+  });
+
   it("reports each Fix Common Problems warning from its last scan, once, without the update nags", () => {
     const fcpNote = { id: 'Fix_Common_Problems___Tower_1.notify', title: 'Fix Common Problems - Tower', subject: 'Warnings have been found with your server.(Tower)', description: 'Investigate at Settings / User Utilities / Fix Common Problems', importance: 'WARNING', timestamp: hoursAgo(2) };
     const fcp = {
