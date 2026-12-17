@@ -170,6 +170,11 @@ describe('breaking-change lines in commit lists', () => {
     expect(findBreakingLines('* d6dcccd4256266c5b14cfc1e70c64221e20531bd Fix newznab redirect database migration')).toEqual([]);
   });
 
+  it('lists a heading repeated across release sections once', () => {
+    const notes = '## v3.4.3\n### Breaking Changes\n- x\n## v3.4.2\n### Breaking Changes\n- y\n## v3.4.1\n### Breaking Changes';
+    expect(findBreakingLines(notes)).toEqual(['### Breaking Changes']);
+  });
+
   it('still flags explicit breaking markers in a commit list', () => {
     expect(findBreakingLines('* a1b2c3d4 BREAKING: drop the v1 API')).toHaveLength(1);
   });
