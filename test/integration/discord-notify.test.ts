@@ -60,6 +60,17 @@ describe('notifyUpdateReport', () => {
     expect(posts(calls)).toHaveLength(1);
   });
 
+  it('names the containers it left to the owner in the footer, and stays quiet about them otherwise', async () => {
+    const calls = mockFetch([{ method: 'POST', match: DISCORD, respond: () => json({ id: 'm' }) }]);
+    const r = report({ leftToYou: ['immich_server_vault', 'traefik'] });
+    expect(await notifyUpdateReport(r, 'actionable')).toBeNull(); // not a reason to post
+
+    await notifyUpdateReport(r, 'always');
+    const footer = (posts(calls)[0].embeds[0] as { footer?: { text: string } }).footer!.text;
+    expect(footer).toContain('Not checked, you update these yourself');
+    expect(footer).toContain('immich_server_vault, traefik');
+  });
+
   it('posts approval buttons once, not again on the next daily check', async () => {
     const calls = mockFetch([{ method: 'POST', match: DISCORD, respond: () => json({ id: 'm' }) }]);
     const r = report({ reviewFirst: [review('sonarr')] });

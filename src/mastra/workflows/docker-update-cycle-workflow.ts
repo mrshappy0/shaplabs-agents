@@ -108,6 +108,10 @@ export const dockerReportSchema = z.object({
     fallbackAssessment: z.string().optional().describe("Best-effort assessment using runningVersion vs GitHub releases when registry failed"),
   })).describe("Containers that could not be registry-checked — listed separately so nothing is silently missed"),
   upToDate: z.array(z.string()).describe("Names of containers confirmed up to date — kept as a flat list to avoid noise"),
+  leftToYou: z
+    .array(z.string())
+    .optional()
+    .describe("Containers not checked at all: compose stacks and containers without an Unraid template, which the owner updates by hand"),
   discordMessageId: z.string().optional().describe("The Discord message the report was posted as, if any"),
 });
 
@@ -222,12 +226,18 @@ const listContainersStep = createStep({
   },
 });
 
-// ── Step 2: Check registry for all containers ─────────────────────────────────
+// ── Step 2: Check registry for the containers Unraid can update ───────────────
+//
+// Compose stacks and containers without an Unraid template are left out
+// entirely: Unraid can't update them and the owner updates them by hand, so
+// checking them only spends registry quota (ghcr.io limits bursts) and adds
+// noise. They are named once in the report's footer.
 
 const checkRegistryStep = createStep({
   id: 'check-registry',
   description:
-    'Checks Docker registries for all containers in batches of 20. ' +
+    'Checks Docker registries, in batches of 20, for every container Unraid can update ' +
+    '(compose stacks and template-less containers are left to the owner and not checked). ' +
     'This is the source of truth for update availability — digest comparison never lies. ' +
     '(deterministic tool call)',
   inputSchema: z.object({
@@ -239,9 +249,15 @@ const checkRegistryStep = createStep({
     containers: z.array(containerSchema),
     totalCount: z.number(),
     registryResults: z.array(registryResultSchema),
+    leftToYou: z.array(z.string()),
   }),
   execute: async ({ inputData }) => {
-    const { containers, totalCount } = inputData;
+    const containers = inputData.containers.filter((c) => !notUpdatableByUnraid(c));
+    const leftToYou = inputData.containers
+      .filter((c) => notUpdatableByUnraid(c))
+      .map((c) => c.name)
+      .sort();
+    const totalCount = containers.length;
 
     // Batch into groups of 20 (tool limit)
     const BATCH_SIZE = 20;
@@ -266,6 +282,7 @@ const checkRegistryStep = createStep({
       containers,
       totalCount,
       registryResults: allResults,
+      leftToYou,
     };
   },
 });
@@ -827,9 +844,10 @@ const classifyUpdatesStep = createStep({
     checkedAt: z.string(),
   }),
   outputSchema: dockerReportSchema,
-  execute: async ({ inputData, mastra: mastraInstance }) => {
+  execute: async ({ inputData, mastra: mastraInstance, getStepResultAsync }) => {
     const { needsUpdateWithChangelogs, digestPinnedWithCompose, upToDate, registryErrors, totalCount, checkedAt } =
       inputData;
+    const leftToYou = (await getStepResultAsync(checkRegistryStep))?.leftToYou ?? [];
     const reviewAlways = reviewAlwaysFromEnv();
 
     const report: DockerReport = {
@@ -848,6 +866,7 @@ const classifyUpdatesStep = createStep({
       composePinUpdates: [],
       registryErrors: registryErrors.map((e) => ({ containerName: e.containerName, error: e.error })),
       upToDate,
+      leftToYou,
     };
 
     // ── 1. Rules ──
@@ -866,18 +885,15 @@ const classifyUpdatesStep = createStep({
         rebuild || !c.changelog
           ? undefined
           : changelogBetween(c.changelog, c.runningVersion, target, isPrerelease(c.tag)) || undefined;
-      const unmanaged = notUpdatableByUnraid(c);
-      const cls = unmanaged
-          ? { bucket: 'skip' as const, reasons: [unmanaged] }
-          : classifyUpdate({
-              containerName: c.name,
-              image: c.image,
-              tag: c.tag,
-              currentVersion: c.runningVersion,
-              latestVersion: target,
-              changelog,
-              reviewAlways,
-            });
+      const cls = classifyUpdate({
+        containerName: c.name,
+        image: c.image,
+        tag: c.tag,
+        currentVersion: c.runningVersion,
+        latestVersion: target,
+        changelog,
+        reviewAlways,
+      });
       // Rebuild-only updates wait for a rebuild day (default Sunday).
       if (cls.bucket !== 'skip' && rebuild && !rebuildDays.includes(now.getDay())) {
         return {
@@ -1064,6 +1080,7 @@ const notifyDiscordStep = createStep({
       review: inputData.reviewFirst.map((c) => c.containerName),
       skip: inputData.skip.map((c) => c.containerName),
       registryErrors: inputData.registryErrors.map((e) => `${e.containerName}: ${e.error}`),
+      leftToYou: inputData.leftToYou ?? [],
       ...Object.fromEntries(Object.entries(takeRegistryStats()).map(([host, v]) => [`registry ${host}`, v])),
     });
     if (notify === 'never') return inputData;

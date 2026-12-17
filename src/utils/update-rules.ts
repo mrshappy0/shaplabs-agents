@@ -161,7 +161,9 @@ export function findBreakingLines(text: string, max = 3): string[] {
   for (const line of text.split('\n')) {
     const t = line.trim();
     const rules = COMMIT_LINE.test(t) ? BREAKING_EXPLICIT : BREAKING;
-    if (t && rules.some((re) => re.test(t))) out.push(t.slice(0, 200));
+    const hit = t.slice(0, 200);
+    // The same heading (e.g. "### Breaking Changes") recurs in every release section: say it once.
+    if (t && rules.some((re) => re.test(t)) && !out.includes(hit)) out.push(hit);
     if (out.length >= max) break;
   }
   return out;

@@ -54,6 +54,14 @@ function routes() {
             labels: { build_version: 'Linuxserver.io version:- 11.4.5-r0-ls180 Build-date:- 2026' },
           },
           { id: 'x1', name: 'mastra', image: 'ghcr.io/o0atomos0o/mastra-app:latest', imageId: 'sha256:old', templatePath: null },
+          {
+            // A compose stack: an old Unraid template with the same name doesn't make it Unraid's.
+            id: 'v1',
+            name: 'immich_server_vault',
+            image: 'ghcr.io/immich-app/immich-server:v3.4.2',
+            imageId: 'sha256:old',
+            labels: { 'com.docker.compose.project': 'immich-vault' },
+          },
           { id: 'j1', name: 'jellyfin', image: 'ghcr.io/linuxserver/jellyfin:latest', imageId: 'sha256:new' },
         ]),
     },
@@ -80,7 +88,6 @@ const names = (xs: { containerName: string }[]) => xs.map((x) => x.containerName
 
 describe('dockerUpdateCycleWorkflow classification', () => {
   it('decides buckets by rules and covers every container', async () => {
-    mockFetch(routes());
     const generate = vi.spyOn(dockerClassifierAgent, 'generate').mockResolvedValue({
       object: {
         items: [
@@ -91,21 +98,24 @@ describe('dockerUpdateCycleWorkflow classification', () => {
       },
     } as never);
 
+    const calls = mockFetch(routes());
     const report = await runCheck();
 
     expect(names(report.safeToUpdate)).toEqual(['radarr']);
     expect(names(report.reviewFirst)).toEqual(['mariadb', 'sonarr']);
-    expect(names(report.skip)).toEqual(['mastra']);
+    expect(report.skip).toEqual([]);
     expect(report.upToDate).toEqual(['jellyfin']);
+    // Compose stacks and template-less containers are the owner's: never sent to a registry.
+    expect(report.leftToYou).toEqual(['immich_server_vault', 'mastra']);
+    expect(calls.filter((c) => /mastra-app|immich-server/.test(c.url))).toEqual([]);
 
     const sonarr = report.reviewFirst.find((c) => c.containerName === 'sonarr')!;
     expect(sonarr).toMatchObject({ currentVersion: '4.0.1', latestVersion: '5.0.0', changesSummary: 'Shipped a new UI.' });
     expect(sonarr.warnings[0]).toContain('Major version bump 4 → 5');
     expect(report.reviewFirst.find((c) => c.containerName === 'mariadb')!.warnings[0]).toContain('Database');
-    expect(report.skip[0].reason).toContain('No Unraid template');
 
-    expect(report.summary).toMatchObject({ totalContainers: 5, updatesAvailable: 3, upToDate: 1, registryErrors: 0 });
-    expect(report.summary.headline).toBe('Checked 5/5: 1 safe update, 2 to review, 1 skipped.');
+    expect(report.summary).toMatchObject({ totalContainers: 4, updatesAvailable: 3, upToDate: 1, registryErrors: 0 });
+    expect(report.summary.headline).toBe('Checked 4/4: 1 safe update, 2 to review.');
 
     // Only containers with changelogs that aren't skipped go to the LLM, in one call.
     expect(generate).toHaveBeenCalledTimes(1);
@@ -129,13 +139,12 @@ describe('dockerUpdateCycleWorkflow classification', () => {
       'check.decision',
       'check.decision',
       'check.decision',
-      'check.decision',
       'check.done',
       'check.posted',
     ]);
     expect(events.find((e) => e.container === 'radarr')).toMatchObject({ bucket: 'safe', current: '5.2.6', target: '5.2.7' });
     const done = events.find((e) => e.event === 'check.done')!;
-    expect(done).toMatchObject({ safe: ['radarr'], skip: ['mastra'] });
+    expect(done).toMatchObject({ safe: ['radarr'], skip: [], leftToYou: ['immich_server_vault', 'mastra'] });
     expect(done['registry ghcr.io']).toMatch(/^\d+ requests$/);
   });
 
