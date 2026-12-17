@@ -68,6 +68,18 @@ async function send(embed: DiscordEmbed, components?: object[]): Promise<string>
 
 // ── Update-check report formatter ─────────────────────────────────────────────
 
+/**
+ * The report's footer: when it was checked, and the containers the check left
+ * out because the owner updates them by hand (compose stacks, no Unraid
+ * template). Discord caps footers at 2048 characters.
+ */
+export function reportFooter(checkedAt: string, leftToYou: string[]): string {
+  const text = leftToYou.length
+    ? `Checked at ${checkedAt} · Not checked, you update these yourself (compose or no Unraid template): ${leftToYou.join(', ')}`
+    : `Checked at ${checkedAt}`;
+  return text.length > 2048 ? `${text.slice(0, 2045)}...` : text;
+}
+
 export type NotifyMode = 'always' | 'actionable';
 
 /**
@@ -208,7 +220,7 @@ export async function notifyUpdateReport(report: DockerReport, mode: NotifyMode 
       description: summary.headline,
       color,
       fields,
-      footer: { text: `Checked at ${summary.checkedAt}` },
+      footer: { text: reportFooter(summary.checkedAt, report.leftToYou ?? []) },
       timestamp: summary.checkedAt,
     },
     components,
