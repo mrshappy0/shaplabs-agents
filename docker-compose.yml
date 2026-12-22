@@ -10,6 +10,12 @@
 # To stop: tailscale funnel --https=8443 --set-path=/discord off
 # ─────────────────────────────────────────────────────────────────────────────
 
+# The compose project is `mastra-app`, the name Tower's deploy script
+# (scripts/tower-deploy.sh) uses. Updates go through CI/CD (merge to main);
+# Compose Manager's "Update Stack" runs it as `mastra_app` instead and fails
+# with "container name /mastra is already in use". See docs/setup.md.
+name: mastra-app
+
 services:
   mastra:
     container_name: mastra

@@ -299,11 +299,7 @@ The image is published to Docker Hub (`o0atomos0o/mastra-app:latest`) and suppor
 
 ### Steps
 
-**1. Build and push the image from Mac** (do this whenever you change code):
-
-```bash
-make push
-```
+**1. Get the image published.** The **Build & Deploy** GitHub Actions workflow builds and pushes it on every merge to `main` (see [CI/CD](#cicd)). For a first install before CI is wired up, `make push` from your machine does the same.
 
 **2. Create the data directory on Unraid** (once):
 
@@ -331,7 +327,7 @@ Don't keep secrets in the Compose Manager project directory on the flash drive (
 
 (`DATABASE_URL` and `DISCORD_PENDING_PATH` are set automatically by `docker-compose.yml` — don't include them in `.env`.)
 
-**5. Start the stack** in Compose Manager.
+**5. Start the stack** in Compose Manager (first install only; from then on CI/CD deploys it, see [Updating to a new image](#updating-to-a-new-image)).
 
 **6. Leave the Discord Interactions Endpoint URL empty.** In the Discord Developer Portal → your Unraid app → **General Information**, the field must be blank. Slash commands and buttons then arrive over the bot's Gateway connection, and nothing on Unraid is public.
 
@@ -347,13 +343,9 @@ Remember to invite the bot to the server via OAuth2 URL Generator first (see [Di
 
 ### Updating to a new image
 
-```bash
-# 1. Build and push from Mac
-make push
+Updates go through CI/CD, never through Compose Manager. Merge to `main` (or run the **Build & Deploy** workflow by hand in GitHub Actions): it builds and pushes the image, then has Tower pull it and bring the stack up. See [CI/CD](#cicd).
 
-# 2. On Unraid — Compose Manager → mastra-app → Restart
-#    (Compose Manager pulls the latest image on restart)
-```
+Don't use Compose Manager's **Update Stack** (or Compose Up) for this stack. The deploy runs it as the compose project `mastra-app`, and Compose Manager runs it under its own project name (`mastra_app`). It then sees a stack with no containers, tries to create a second container named `mastra`, and fails with `The container name "/mastra" is already in use`. The running container is left as it was, plus an empty `mastra_app_default` network you can remove with `docker network rm mastra_app_default`.
 
 ### Environment variables in Docker
 
@@ -380,41 +372,21 @@ Create `./data/` first (or let Docker create it on first run).
 
 ---
 
-## CI/CD (Makefile & planned GitHub Actions)
+## CI/CD
 
-### Current workflow
+Every change goes through a PR to `main`.
 
-All build and release operations are managed via `Makefile`. Run `make help` to see all targets.
+- `.github/workflows/ci.yml` runs on each PR: lint, typecheck, tests, Mastra build and Docker image build. All are required to merge.
+- `.github/workflows/deploy.yml` runs on each push to `main` that touches the app (`src/`, `Dockerfile`, `package.json`, `pnpm-lock.yaml`, `docker-compose.yml`, the workflow itself), or by hand (**Run workflow**). It builds and pushes `o0atomos0o/mastra-app:latest`, joins the tailnet and calls Tower's deploy script ([`scripts/tower-deploy.sh`](../scripts/tower-deploy.sh)), which fetches `docker-compose.yml` from `main`, pulls and runs `docker compose up -d` as the project `mastra-app`.
+- A docs-only merge doesn't deploy. To redeploy without a code change, run the workflow by hand.
+
+Still done by hand:
 
 | Target | What it does |
 |---|---|
-| `make push` | Build multi-platform image (arm64 + amd64) and push to Docker Hub |
+| `make register-prod-guild` | Register slash commands guild-scoped, instant (Unraid prod bot). Re-run when slash commands change |
+| `make register-global` | Register slash commands globally, ~1h propagation (rarely needed) |
 | `make build` | Build locally for the current platform only (dev/testing) |
-| `make register-prod-guild` | Register slash commands guild-scoped — instant (Unraid prod bot) |
-| `make register-global` | Register slash commands globally — ~1h propagation (rarely needed) |
-
-**Typical deploy cycle:**
-1. Make code changes
-2. `make push` — builds and publishes the image
-3. Compose Manager → Restart the `mastra-app` stack on Unraid
-4. If slash commands changed: `TOKEN=... APP_ID=... make register-prod-guild`
+| `make push` | Build and push the multi-platform image from your machine. Not needed for deploys; CI does it |
 
 > **Tip:** Use the GitHub Copilot prompt for prod registration — Command Palette → `Chat: Run Prompt` → **Register Prod Discord Slash Commands**.
-
-### Planned: GitHub Actions
-
-The goal is a `.github/workflows/deploy.yml` triggered on push to `main`:
-
-```yaml
-# Rough plan — not yet implemented
-jobs:
-  deploy:
-    steps:
-      - run: make push                          # build + push multi-platform image
-      - run: <trigger Unraid stack restart>     # webhook or SSH
-      - run: TOKEN=${{ secrets.UNRAID_DISCORD_BOT_TOKEN }}
-               APP_ID=${{ secrets.UNRAID_DISCORD_APP_ID }}
-               make register-prod-guild         # re-register slash commands (guild-scoped, instant)
-```
-
-Secrets needed in GitHub Actions: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `UNRAID_DISCORD_BOT_TOKEN`, `UNRAID_DISCORD_APP_ID`.
