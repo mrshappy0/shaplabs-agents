@@ -95,5 +95,6 @@ describe('notUpdatableByUnraid', () => {
     expect(
       notUpdatableByUnraid({ templatePath: '/boot/config/plugins/dockerMan/templates-user/my-x.xml', composeProject: 'tfstate', composeFile: null }),
     ).toBe('Part of the "tfstate" compose stack, so Unraid can\'t update it; update it with docker compose there.');
+    expect(notUpdatableByUnraid({ templatePath: null, composeProject: 'mastra-app' })).toMatch(/deployed by CI\/CD: merge to main/);
   });
 });

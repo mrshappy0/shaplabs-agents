@@ -84,6 +84,9 @@ export function looksLikeAppVersion(raw: string): boolean {
   return /^\d+\.\d+/.test(v);
 }
 
+/** Compose project of the bot itself (docker-compose.yml, scripts/tower-deploy.sh). */
+export const BOT_COMPOSE_PROJECT = 'mastra-app';
+
 /**
  * Why Unraid can't update this container, or null when it can. Unraid updates
  * a container by recreating it from its dockerMan template, so it can't update
@@ -96,6 +99,12 @@ export function notUpdatableByUnraid(c: {
   composeProject?: string | null;
   composeFile?: string | null;
 }): string | null {
+  if (c.composeProject === BOT_COMPOSE_PROJECT) {
+    return (
+      'The bot\'s own stack, deployed by CI/CD: merge to main, or run the Build & Deploy workflow to redeploy. ' +
+      "Don't use Compose Manager's Update Stack on it."
+    );
+  }
   if (c.composeProject) {
     return (
       `Part of the "${c.composeProject}" compose stack${c.composeFile ? ` (${c.composeFile})` : ''}, so Unraid ` +

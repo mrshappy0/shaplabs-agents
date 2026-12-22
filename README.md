@@ -104,7 +104,7 @@ make push    # multi-platform build (arm64 + amd64) → Docker Hub
 make build   # local build only (faster, for dev/testing)
 ```
 
-`make push` is the step you run from Mac after any code change. The image (`o0atomos0o/mastra-app:latest`) is multi-platform so it runs on both Mac (ARM64) and Unraid (AMD64). After pushing, restart the stack on Unraid (Compose Manager → Restart) to pull the new image.
+You don't need `make push` to deploy: merging to `main` builds, pushes and deploys the image (see below). `make push` is for publishing a multi-platform image (ARM64 + AMD64) by hand.
 
 ### Registering slash commands
 
@@ -119,15 +119,17 @@ See the [Register Discord slash commands](#register-discord-slash-commands) sect
 
 Slash commands are still registered by hand (`make register-prod-guild`) when they change.
 
+**Updating the bot on Tower is always this pipeline:** merge to `main`, or run the Build & Deploy workflow by hand to redeploy without a change. Don't use Compose Manager's **Update Stack** on the `mastra-app` stack: it runs the stack under a different compose project name (`mastra_app`) and fails with `The container name "/mastra" is already in use`. See [docs/setup.md](docs/setup.md#updating-to-a-new-image).
+
 ## Deploying to Unraid
 
 A `Dockerfile` and `docker-compose.yml` are included. Schedules run inside the mastra container; data is persisted to `/mnt/user/appdata/mastra` on the host. The image is published to Docker Hub — no repo clone needed on Unraid.
 
 **Workflow:**
-1. Build and push from Mac: `make push`
+1. Publish the image: merge to `main` (CI builds and pushes it), or `make push` for a first install
 2. Add the stack in Unraid → Compose Manager (paste `docker-compose.yml`, without `override.yml`)
 3. Put your secrets in `/mnt/user/appdata/mastra-app/secrets.env` (root-only, `chmod 600`). Keep them off the flash drive. See [docs/setup.md](docs/setup.md#running-on-unraid-docker-compose).
-4. Start the stack
+4. Start the stack (first install only; after that CI/CD deploys every merge to `main`)
 5. In the Discord Developer Portal, leave **General Information → Interactions Endpoint URL** empty. Slash commands and buttons arrive over the bot's Gateway connection, so nothing on Unraid is public (no Tailscale Funnel).
 
 See [docs/setup.md](docs/setup.md#running-on-unraid-docker-compose) for the full guide.
