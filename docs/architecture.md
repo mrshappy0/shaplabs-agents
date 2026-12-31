@@ -176,6 +176,11 @@ The first agent built on the "cheap senses, expensive brain" pattern
    after its backup on the 1st and 15th; anything else is "not the bot". The
    bot's own container is left out, since every deploy recreates it
    (`src/autonomy/outside-updates.ts`).
+7. The same container list feeds a daily "⏹️ Not running" reminder. A container
+   that has been off for 2 h is reported, then once a day until it runs again
+   (rules only). Left out: `KEEP_STOPPED_CONTAINERS` (default `code,iperf3`),
+   ones ignored with `container:<name>`, and the bot itself
+   (`src/autonomy/stopped-containers.ts`).
 
 Budgets, the pause flag and pending wakes live in `agent-state.json` next to
 `discord-pending.json`. Every LLM call is logged with tokens and estimated cost
@@ -343,7 +348,7 @@ thread:   'discord-{DISCORD_CHANNEL_ID}-chat'
 | `src/mastra/workflows/monitor-agents-workflow.ts` | Workflow for all monitor agents (one-off schedules + 30-min heartbeat schedule), with a flow gate |
 | `src/mastra/agents/monitor-agent.ts` | Shared monitor brain: gpt-6.1-terra, no tools, alert or let go |
 | `src/autonomy/monitor.ts`, `src/autonomy/monitors/` | Generic monitor runner; one file per monitor agent |
-| `src/autonomy/` | Event-driven agent plumbing: limits (`config.ts`), budgets and spend log (`budget.ts`), self-scheduling as one-off Mastra schedules (`schedule.ts`), flow gate (`flow-gate.ts`), presence message (`presence.ts`), the watchdog (`watchdog.ts`) and its check for updates made outside the bot (`outside-updates.ts`) |
+| `src/autonomy/` | Event-driven agent plumbing: limits (`config.ts`), budgets and spend log (`budget.ts`), self-scheduling as one-off Mastra schedules (`schedule.ts`), flow gate (`flow-gate.ts`), presence message (`presence.ts`), the watchdog (`watchdog.ts`) and its check for updates made outside the bot (`outside-updates.ts`) and the daily reminder of containers left off (`stopped-containers.ts`) |
 | `src/learned/` | Learned schedules: runner (nightly, weekly), window rules, calendar writer, status, use cases (`use-cases/`) |
 | `src/integrations/home-assistant/` | HA client with per-use-case write policy; one-shot websocket for calendar deletes |
 | `src/integrations/homedata/` | Read-only SQL over the HomeData archive, and the learner API client |

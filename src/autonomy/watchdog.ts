@@ -20,6 +20,9 @@
  * Docker tab, a manual pull) are noticed by the heartbeat and watched the same
  * way, with who did it in the message (see outside-updates.ts).
  *
+ * The heartbeat also reminds the owner daily of containers that are off (see
+ * stopped-containers.ts).
+ *
  * Not watched: a container that was stopped before its update (Unraid
  * recreates it stopped, which is expected), and one the owner told the agents
  * to ignore (`container:<name>`, see ignores.ts).
@@ -36,6 +39,7 @@ import { recordLlmFailure, recordLlmSuccess } from './llm-health';
 import { CHEAP_MODEL } from './models';
 import { refreshPresence } from './presence';
 import { detectOutsideUpdates, updateSource } from './outside-updates';
+import { remindStopped } from './stopped-containers';
 import { cancelWake, claimWake, scheduleNextCheck, scheduleSenseCheck } from './schedule';
 import { readStore, updateStore, type Watch, type WatchObservation } from './state';
 
@@ -429,7 +433,7 @@ async function brainOrAlert(watch: Watch, problems: string[], think: Think, now:
 /** Overdue by more than this → the wake was lost (schedule failed, or a run dropped by a restart); re-arm it. */
 const LOST_WAKE_MS = 15 * 60_000;
 
-/** Runs every 30 min from cron: close expired watches, re-arm lost wakes. No LLM. */
+/** Runs every 30 min from cron: close expired watches, re-arm lost wakes, look over all containers. No LLM. */
 export async function heartbeat(now = new Date()): Promise<void> {
   if (isPaused(WATCHDOG)) return;
   const store = readStore();
@@ -444,27 +448,49 @@ export async function heartbeat(now = new Date()): Promise<void> {
       await scheduleSenseCheck(WATCHDOG, watchKey(watch.container), { delayMinutes: 0, reason: `re-arm ${watch.container}` }, now);
     }
   }
-  await checkOutsideUpdates(now);
+  await checkContainers(now);
   refreshPresence();
 }
 
+type Containers = ListDockerContainersOutput['containers'];
+
 /**
- * Notice containers updated outside the bot since the last heartbeat, say so
- * once (with who did it, when known) and watch them like the bot's own
- * updates. One Unraid call, no LLM. Never throws.
+ * List the containers once (one Unraid call, no LLM) for the two checks that
+ * look at all of them: updates made outside the bot, and containers left off.
+ * Never throws; one check failing doesn't stop the other.
  */
-export async function checkOutsideUpdates(now = new Date()): Promise<void> {
+async function checkContainers(now: Date): Promise<void> {
+  let others: Containers;
   try {
     const list = (await listDockerContainers.execute!({ stateFilter: null }, toolCtx)) as ListDockerContainersOutput;
     if (list.error) {
-      agentLog('outside-updates.sense-error', { error: list.error });
+      agentLog('containers.sense-error', { error: list.error });
       return;
     }
     // Not the bot's own container: a deploy recreates it, and it can't watch itself.
     // Docker sets HOSTNAME to the container id's first 12 characters; Unraid's id may carry a "<server>:" prefix.
     const self = process.env.HOSTNAME;
     const isSelf = (dockerId: string) => !!self && /^[0-9a-f]{12}$/.test(self) && (dockerId.split(':').pop() ?? '').startsWith(self);
-    const others = list.containers.filter((c) => !isSelf(c.dockerId));
+    others = list.containers.filter((c) => !isSelf(c.dockerId));
+  } catch (err) {
+    agentLog('containers.sense-error', { error: err instanceof Error ? err.message : String(err) });
+    return;
+  }
+  await checkOutsideUpdates(others, now);
+  try {
+    await remindStopped(others, now);
+  } catch (err) {
+    agentLog('stopped-containers.failed', { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/**
+ * Notice containers updated outside the bot since the last heartbeat, say so
+ * once (with who did it, when known) and watch them like the bot's own
+ * updates. Never throws.
+ */
+async function checkOutsideUpdates(others: Containers, now: Date): Promise<void> {
+  try {
     const changes = detectOutsideUpdates(others, now);
     if (changes.length === 0) return;
 

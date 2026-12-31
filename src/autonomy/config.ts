@@ -46,7 +46,7 @@ export const AGENTS: Record<AgentId, AgentLimits> = {
     senseMinDelayMin: 5,
     llmMinDelayMin: 15,
     maxDelayMin: 6 * 60,
-    watches: 'containers for an hour after they are updated',
+    watches: 'containers for an hour after they are updated, and ones left off',
   },
   'tower-sentinel': {
     label: 'Tower sentinel',

@@ -322,6 +322,13 @@ describe('Backup verifier rules', () => {
     expect(r.context).toEqual(['3 backups; newest ab_20261201_040002.']);
   });
 
+  it('allows the 17 days from the 15th to the 1st after a 31-day month, but not a missed run', () => {
+    const december = ['ab_20261201_040002', 'ab_20261215_040002'];
+    // 4 AM in Denver on Jan 1, as the run starts.
+    expect(backupFindings(december, new Date('2027-01-01T11:30:00Z')).findings).toEqual([]);
+    expect(ids(backupFindings(december, new Date('2027-01-02T11:30:00Z')))).toEqual(['backup:stale:ab_20261215_040002']);
+  });
+
   it('alerts when the newest backup is too old', () => {
     const r = backupFindings(shares, new Date('2026-12-20T12:00:00Z'));
     expect(r.findings[0]).toMatchObject({ id: 'backup:stale:ab_20261201_040002', title: 'Last appdata backup is 19 days old' });

@@ -105,6 +105,8 @@ export interface AgentStore {
   llmProblems?: Record<string, LlmProblem>;
   /** The image each container ran when last seen, to notice updates made outside the bot. */
   images?: Record<string, KnownImage>;
+  /** Containers that are off: since when the bot has seen it, and the last reminder (see stopped-containers.ts). */
+  stopped?: Record<string, { since: string; remindedAt?: string }>;
 }
 
 export interface LlmProblem {
