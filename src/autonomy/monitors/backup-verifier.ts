@@ -8,8 +8,9 @@
  *
  * Env (optional):
  *   BACKUP_SHARE_PATTERN  regex with groups (YYYYMMDD)(HHMMSS); default ^ab_(\d{8})_(\d{6})$
- *   BACKUP_MAX_AGE_DAYS   alert when the newest backup is older; default 16
- *                         (backups run on the 1st and 15th)
+ *   BACKUP_MAX_AGE_DAYS   alert when the newest backup is older; default 18
+ *                         (backups run on the 1st and 15th, so the 15th to the
+ *                         1st is 17 days after a 31-day month, plus the run)
  *
  * Rules only: no LLM.
  */
@@ -20,7 +21,7 @@ const DEFAULT_PATTERN = '^ab_(\\d{8})_(\\d{6})$';
 
 export function backupFindings(shareNames: string[], now: Date): SenseResult {
   const pattern = new RegExp(process.env.BACKUP_SHARE_PATTERN || DEFAULT_PATTERN);
-  const maxAgeDays = Number(process.env.BACKUP_MAX_AGE_DAYS) > 0 ? Number(process.env.BACKUP_MAX_AGE_DAYS) : 16;
+  const maxAgeDays = Number(process.env.BACKUP_MAX_AGE_DAYS) > 0 ? Number(process.env.BACKUP_MAX_AGE_DAYS) : 18;
 
   const backups = shareNames
     .map((name) => {

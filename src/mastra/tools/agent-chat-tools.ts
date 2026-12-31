@@ -48,7 +48,7 @@ export function coverage(ignore: Ignore): string {
   );
   const hits = open.filter((f) => findIgnore([ignore], f.agent, [f.id, f.title, ...f.aliases]));
   if (hits.length) return `It covers ${hits.length} open finding(s): ${hits.map((f) => `\`${f.id}\``).join(', ')}.`;
-  if (/^container:/i.test(ignore.pattern)) return 'It applies to future updates of that container.';
+  if (/^container:/i.test(ignore.pattern)) return 'It applies to future updates of that container and to reminders that it is off.';
   const ids = open.map((f) => `\`${f.id}\` (${f.title})`).slice(0, 15);
   return (
     'WARNING: it matches no open finding, so it may never match. Check the pattern against these open ids ' +
@@ -91,7 +91,7 @@ export const ignoreAgentAlerts = createTool({
     'Stop the monitor agents from alerting about something. The pattern is matched against the ' +
     "finding's id and title, case ignored, with * as a wildcard, and must match the whole id or title. " +
     'Id formats: battery:<entity_id>, night:<entity_id>:* (unlocked / open at night), ' +
-    'unavailable:<entity_id>, notification:*<text>*, fcp:*<text>*, container:<name> (post-update watchdog). ' +
+    'unavailable:<entity_id>, notification:*<text>*, fcp:*<text>*, container:<name> (post-update watchdog: updates, and reminders that it is off). ' +
     'For Home Assistant the entity\'s friendly name also works in place of <entity_id>. ' +
     'Use list-agent-alerts to see exact ids. Prefer a narrow pattern. Leave until empty unless the owner gave an end time.',
   inputSchema: z.object({

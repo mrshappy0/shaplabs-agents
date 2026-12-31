@@ -179,18 +179,20 @@ describe('post-update watchdog', () => {
   });
 });
 
-describe('post-update watchdog: updates made outside the bot', () => {
+describe('post-update watchdog: heartbeat over all containers', () => {
   let images: Record<string, string>;
+  let states: Record<string, string>;
 
   beforeEach(() => {
     images = { unpackerr: 'sha256:u1', mastra: 'sha256:m1' };
+    states = { unpackerr: 'RUNNING', mastra: 'RUNNING' };
     discord = mockFetch([
       {
         match: 'http://unraid.test/graphql',
         respond: () =>
           unraidContainersResponse([
-            { id: 'srv:c2', name: 'unpackerr', image: 'golift/unpackerr:latest', imageId: images.unpackerr, state: 'RUNNING', status: 'Up 2 hours' },
-            { id: 'srv:aaaaaaaaaaaa0000', name: 'mastra', image: 'o0atomos0o/mastra-app:latest', imageId: images.mastra, state: 'RUNNING', status: 'Up 1 minute' },
+            { id: 'srv:c2', name: 'unpackerr', image: 'golift/unpackerr:latest', imageId: images.unpackerr, state: states.unpackerr, status: 'Up 2 hours' },
+            { id: 'srv:aaaaaaaaaaaa0000', name: 'mastra', image: 'o0atomos0o/mastra-app:latest', imageId: images.mastra, state: states.mastra, status: 'Up 1 minute' },
           ]),
       },
       { method: 'POST', match: /discord\.com\/api\/v10\/channels\/test-channel\/messages$/, respond: () => json({ id: 'm1' }) },
@@ -222,6 +224,26 @@ describe('post-update watchdog: updates made outside the bot', () => {
 
     await heartbeatAt(90);
     expect(outsidePosts()).toHaveLength(1);
+  });
+
+  it('reminds daily of a container left off, until it runs again', async () => {
+    const reminders = () => discordPosts().filter((p) => p.embeds?.[0]?.title?.startsWith('⏹️'));
+    states.unpackerr = 'EXITED';
+    states.mastra = 'EXITED'; // the bot itself: never mentioned
+    await heartbeatAt(0);
+    await heartbeatAt(90);
+    expect(reminders()).toEqual([]); // still within the grace time
+    await heartbeatAt(120);
+    await heartbeatAt(150);
+    expect(reminders()).toHaveLength(1);
+    expect(reminders()[0].embeds[0].title).toBe('⏹️ Not running (1)');
+    expect(reminders()[0].embeds[0].description).toContain('**unpackerr**: off for at least 2 h');
+    await heartbeatAt(120 + 24 * 60);
+    expect(reminders()).toHaveLength(2);
+
+    states.unpackerr = 'RUNNING';
+    await heartbeatAt(120 + 48 * 60);
+    expect(reminders()).toHaveLength(2);
   });
 
   it("leaves out the bot's own container, which every deploy recreates", async () => {
