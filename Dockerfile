@@ -1,8 +1,8 @@
 # ── Stage 1: Build ────────────────────────────────────────────────────────────
-FROM node:22-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 
-RUN corepack enable && corepack prepare pnpm@10.6.3 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.11 --activate
 
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
@@ -14,10 +14,10 @@ RUN npx mastra build --studio
 RUN cd .mastra/output && node --input-type=module -e "const { DuckDBStore } = await import('@mastra/duckdb'); const s = new DuckDBStore({ path: ':memory:' }); await s.observability.init(); await s.close();"
 
 # ── Stage 2: Runtime ──────────────────────────────────────────────────────────
-FROM node:22-alpine AS runtime
+FROM node:24-alpine AS runtime
 WORKDIR /app
 
-RUN corepack enable && corepack prepare pnpm@10.6.3 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.11 --activate
 
 # Copy the full node_modules from builder — Mastra's bundler does not fully
 # tree-shake all runtime dependencies, so a fresh --prod install won't work.

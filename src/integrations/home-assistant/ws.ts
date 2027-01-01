@@ -1,7 +1,7 @@
 /**
  * One-shot Home Assistant WebSocket command: connect, authenticate, send one
  * command, wait for its result, close. Only for what the REST API can't do
- * (deleting a calendar event). Node 22's global WebSocket, no dependency.
+ * (deleting a calendar event). Node's global WebSocket, no dependency.
  */
 
 export type WsCommand = (baseUrl: string, token: string, command: Record<string, unknown>) => Promise<unknown>;
